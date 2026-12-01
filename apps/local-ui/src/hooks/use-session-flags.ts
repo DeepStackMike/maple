@@ -97,9 +97,14 @@ export interface DeathReport extends Death {
 export interface Reports {
 	readonly feedback: ReadonlyArray<FeedbackReport>
 	readonly deaths: ReadonlyArray<DeathReport>
+	/** A read stopped at `REPORT_ROW_LIMIT`: the window holds older rows the page does not list. */
+	readonly truncated: boolean
 }
 
-const EMPTY_REPORTS: Reports = { feedback: [], deaths: [] }
+/** Rows per read. The page filters, groups and counts what it loaded, so it says when this was hit. */
+export const REPORT_ROW_LIMIT = 2000
+
+const EMPTY_REPORTS: Reports = { feedback: [], deaths: [], truncated: false }
 
 /**
  * The Reports page: feedback reports, crashes and kills of the sessions that
@@ -124,11 +129,11 @@ export function useLocalReports(bounds: TimeBounds, project: ProjectScope, envir
 			const scope = { services: project.services, environment, internalTraffic }
 			const [events, spans] = await Promise.all([
 				executeLocalCompiledQuery<ReportEventOutput>(
-					CH.compile(CH.reportEventsQuery(scope), params),
+					CH.compile(CH.reportEventsQuery({ ...scope, limit: REPORT_ROW_LIMIT }), params),
 					signal,
 				),
 				executeLocalCompiledQuery<ReportSpanOutput>(
-					CH.compile(CH.reportSpansQuery(scope), params),
+					CH.compile(CH.reportSpansQuery({ ...scope, limit: REPORT_ROW_LIMIT }), params),
 					signal,
 				),
 			])
@@ -139,7 +144,7 @@ export function useLocalReports(bounds: TimeBounds, project: ProjectScope, envir
 				ids.length === 0
 					? []
 					: await executeLocalCompiledQuery<ReportSessionOutput>(
-							CH.compile(CH.reportSessionsQuery(ids.slice(0, 1000)), params),
+							CH.compile(CH.reportSessionsQuery(ids.slice(0, REPORT_ROW_LIMIT)), params),
 							signal,
 						)
 			const sessions = new Map(sessionRows.map((row) => [row.sessionId, row]))
@@ -198,7 +203,11 @@ export function useLocalReports(bounds: TimeBounds, project: ProjectScope, envir
 					traceIds: session?.traceIds ?? [],
 				}
 			})
-			return { feedback, deaths }
+			return {
+				feedback,
+				deaths,
+				truncated: events.length >= REPORT_ROW_LIMIT || spans.length >= REPORT_ROW_LIMIT,
+			}
 		}),
 		placeholderData: (previous, previousQuery) => placeholder(previous, previousQuery) ?? EMPTY_REPORTS,
 	})
