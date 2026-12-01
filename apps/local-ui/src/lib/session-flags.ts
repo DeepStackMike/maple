@@ -214,5 +214,21 @@ export function screenshotUrlOf(attributes: Readonly<Record<string, string>>): s
 	return null
 }
 
+/**
+ * Screenshot URLs the dashboard may load by itself (thumbnail, viewer). Anything else stays a plain
+ * "Open in new tab" link. Reports come from ingest keys, which ship in apps and are public, so a
+ * forged `screenshot_url` must not make an admin's browser fetch an arbitrary address on open: the
+ * Reef gate's cookie is `SameSite=None` on `.sndng.co`, so an auto-loaded image there is a signed-in
+ * GET. Add an app's own screenshot route here, as narrowly as Reef's.
+ */
+const INLINE_SCREENSHOT_URLS: ReadonlyArray<RegExp> = [
+	/^https:\/\/reef\.sndng\.co\/api\/admin\/feedback\/[A-Za-z0-9-]{1,64}\/screenshot$/,
+]
+
+/** Whether the dashboard may load this screenshot URL in the page (see `INLINE_SCREENSHOT_URLS`). */
+export function screenshotLoadsInline(url: string): boolean {
+	return INLINE_SCREENSHOT_URLS.some((pattern) => pattern.test(url))
+}
+
 /** A warehouse `Map(String, String)` as JSON, or `{}` (the shared span-tree parser). */
 export { parseAttributes } from "@maple/ui/lib/span-tree"

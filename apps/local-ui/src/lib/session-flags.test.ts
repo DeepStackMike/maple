@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
 	mergeDeaths,
+	screenshotLoadsInline,
 	screenshotUrlOf,
 	sessionFlagsFromParam,
 	sessionFlagsOf,
@@ -73,6 +74,19 @@ describe("session flags", () => {
 		expect(screenshotUrlOf({ screenshot_url: "https://r2.example/x.jpg" })).toBe(
 			"https://r2.example/x.jpg",
 		)
+	})
+
+	it("loads only known screenshot routes in the page", () => {
+		const reef = "https://reef.sndng.co/api/admin/feedback/1b7e618b-57e3-4199-87f5-3c68cd8452aa/screenshot"
+		expect(screenshotLoadsInline(reef)).toBe(true)
+		for (const url of [
+			"https://r2.example/x.jpg",
+			"https://reef.sndng.co/api/admin/users/delete?id=1",
+			"https://reef.sndng.co/api/admin/feedback/1b7e/screenshot?x=1",
+			"https://reef.sndng.co.evil.example/api/admin/feedback/1b7e/screenshot",
+			"https://evil.example/https://reef.sndng.co/api/admin/feedback/1b7e/screenshot",
+		])
+			expect(screenshotLoadsInline(url)).toBe(false)
 	})
 })
 

@@ -70,7 +70,15 @@ import {
 	type ReportsTab,
 } from "../lib/reports-triage"
 import { hrefFor, useQueryParams, type ParamUpdates } from "../lib/router"
-import { SESSION_FLAG_STYLES } from "../lib/session-flags"
+import { SESSION_FLAG_STYLES, screenshotLoadsInline } from "../lib/session-flags"
+
+const hostOf = (url: string): string => {
+	try {
+		return new URL(url).host
+	} catch {
+		return "another host"
+	}
+}
 import { formatLocalDateTime, formatRelativeTime, formatUtcTitle, WIDEST_RANGE } from "../lib/time"
 
 const KIND_LABELS = new Map([
@@ -338,7 +346,7 @@ export function ReportsView() {
 			hrefOf={(r) => sessionHref(r.sessionId, r.seq, query)}
 			suspended={viewing !== null}
 			onShortcut={(key, r) => {
-				if (key !== "s" || !r.screenshotUrl) return false
+				if (key !== "s" || !r.screenshotUrl || !screenshotLoadsInline(r.screenshotUrl)) return false
 				setParams({ sel: r.key, view: "shot" })
 				return true
 			}}
@@ -354,7 +362,7 @@ export function ReportsView() {
 			renderOverlay={(ordered) => {
 				if (viewing === null) return null
 				const shots = ordered.flatMap((r): Array<ViewerShot> =>
-					r.screenshotUrl
+					r.screenshotUrl && screenshotLoadsInline(r.screenshotUrl)
 						? [
 								{
 									key: r.key,
@@ -971,14 +979,23 @@ function FeedbackDetail({
 					</a>
 					{report.screenshotUrl ? (
 						<>
-							<Button
-								size="xs"
-								variant="outline"
-								onClick={onView}
-								data-testid="view-screenshot"
-							>
-								View screenshot
-							</Button>
+							{screenshotLoadsInline(report.screenshotUrl) ? (
+								<Button
+									size="xs"
+									variant="outline"
+									onClick={onView}
+									data-testid="view-screenshot"
+								>
+									View screenshot
+								</Button>
+							) : (
+								<span
+									className="text-muted-foreground"
+									title="Only known screenshot routes open in the page; this one is a link"
+								>
+									Screenshot on {hostOf(report.screenshotUrl)}
+								</span>
+							)}
 							<a
 								href={report.screenshotUrl}
 								target="_blank"
@@ -999,7 +1016,9 @@ function FeedbackDetail({
 				</div>
 				<TraceLinks traceIds={report.traceIds} query={query} />
 			</div>
-			{report.screenshotUrl ? <ScreenshotThumb url={report.screenshotUrl} onView={onView} /> : null}
+			{report.screenshotUrl && screenshotLoadsInline(report.screenshotUrl) ? (
+				<ScreenshotThumb url={report.screenshotUrl} onView={onView} />
+			) : null}
 		</div>
 	)
 }
