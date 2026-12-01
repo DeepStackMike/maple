@@ -1075,12 +1075,46 @@ function TriageBar({
 	const [draft, setDraft] = useState<string | null>(null)
 	const note = draft ?? saved
 	const dirty = draft !== null && draft.trim() !== saved
-	const saveNote = () => {
-		if (!dirty) return
-		void onChange({ note: note.trim() }).then((ok) => {
-			if (ok) setDraft(null)
+	// Notes save themselves: when the box loses focus, with a status change, and when the item
+	// closes (this bar unmounts). A note used to need Save note, and one typed before Done or
+	// before closing the item was lost (2026-12-01). The refs let the unmount save see the latest
+	// text, and `sent` keeps one note from being saved twice (blur, then unmount).
+	const latest = useRef<string | null>(null)
+	latest.current = dirty ? note.trim() : null
+	const sent = useRef<string | null>(null)
+	const onChangeRef = useRef(onChange)
+	onChangeRef.current = onChange
+	const send = (change: TriageUpdate) => {
+		if (change.note !== undefined) sent.current = change.note
+		return onChangeRef.current(change).then((ok) => {
+			if (ok && change.note !== undefined) setDraft(null)
+			if (!ok && change.note !== undefined) sent.current = null
+			return ok
 		})
 	}
+	const saveNote = () => {
+		const text = latest.current
+		if (text === null || text === sent.current) return
+		void send({ note: text })
+	}
+	/** A status button saves a typed note in the same change, so history has one entry. */
+	const setStatus = (status: TriageStatus) => {
+		const text = latest.current
+		void send(text !== null && text !== sent.current ? { status, note: text } : { status })
+	}
+	useEffect(
+		() => () => {
+			const text = latest.current
+			if (text !== null && text !== sent.current) void onChangeRef.current({ note: text })
+		},
+		[],
+	)
+	useEffect(() => {
+		if (!dirty) return
+		const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+		window.addEventListener("beforeunload", warn)
+		return () => window.removeEventListener("beforeunload", warn)
+	}, [dirty])
 	const history = item.triage?.history ?? []
 	return (
 		<div className="mb-3 rounded-lg border bg-muted/30 p-3 text-xs" data-testid="triage-bar">
@@ -1107,7 +1141,9 @@ function TriageBar({
 							variant="outline"
 							disabled={disabled}
 							data-testid="triage-seen"
-							onClick={() => void onChange({ status: "seen" })}
+							data-triage-action=""
+							onMouseDown={(event) => event.preventDefault()}
+							onClick={() => setStatus("seen")}
 						>
 							Seen
 						</Button>
@@ -1117,7 +1153,9 @@ function TriageBar({
 							size="xs"
 							disabled={disabled}
 							data-testid="triage-done"
-							onClick={() => void onChange({ status: "done" })}
+							data-triage-action=""
+							onMouseDown={(event) => event.preventDefault()}
+							onClick={() => setStatus("done")}
 						>
 							Done
 						</Button>
@@ -1128,7 +1166,9 @@ function TriageBar({
 							variant="outline"
 							disabled={disabled}
 							data-testid="triage-reopen"
-							onClick={() => void onChange({ status: "new" })}
+							data-triage-action=""
+							onMouseDown={(event) => event.preventDefault()}
+							onClick={() => setStatus("new")}
 						>
 							Reopen
 						</Button>
@@ -1146,6 +1186,7 @@ function TriageBar({
 					disabled={disabled}
 					value={note}
 					onChange={(event) => setDraft(event.target.value)}
+					onBlur={saveNote}
 					onKeyDown={(event) => {
 						if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
 							event.preventDefault()
@@ -1154,20 +1195,21 @@ function TriageBar({
 					}}
 				/>
 				<span className="flex shrink-0 items-center gap-2">
+					<span className="tabular-nums text-muted-foreground" data-testid="triage-note-state" aria-live="polite">
+						{saving ? "Saving…" : dirty ? `Saves when you leave the box · ${note.length.toLocaleString()}/${TRIAGE_NOTE_MAX.toLocaleString()}` : saved ? "Saved" : ""}
+					</span>
 					{dirty ? (
-						<span className="tabular-nums text-muted-foreground">
-							{note.length.toLocaleString()}/{TRIAGE_NOTE_MAX.toLocaleString()}
-						</span>
+						<Button
+							size="xs"
+							variant="outline"
+							disabled={disabled || saving}
+							data-testid="triage-note-save"
+							onMouseDown={(event) => event.preventDefault()}
+							onClick={saveNote}
+						>
+							Save now
+						</Button>
 					) : null}
-					<Button
-						size="xs"
-						variant="outline"
-						disabled={disabled || !dirty || saving}
-						data-testid="triage-note-save"
-						onClick={saveNote}
-					>
-						Save note
-					</Button>
 				</span>
 			</div>
 			{history.length > 1 ? (
