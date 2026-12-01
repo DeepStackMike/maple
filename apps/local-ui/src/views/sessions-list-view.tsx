@@ -27,7 +27,23 @@ import { formatLocalDateTime, formatRelativeTime, formatUtcTitle, WIDEST_RANGE }
 import { formatSessionDuration } from "@maple/ui/lib/replay-format"
 import { initialsFrom } from "@maple/ui/lib/initials"
 import { gradientFor, hostFromUrl, isMobileDevice } from "@maple/ui/lib/replay"
-import { isLocalSessionLive, localSessionDurationMs } from "../lib/session-liveness"
+import {
+	isLocalSessionLive,
+	localSessionDurationMs,
+	localSessionState,
+	sessionCanChange,
+} from "../lib/session-liveness"
+import { NO_MARKS, useSessionMarks, type SessionMarks } from "../hooks/use-session-flags"
+import {
+	asSessionFlag,
+	SESSION_FLAG_DESCRIPTIONS,
+	SESSION_FLAG_DOTS,
+	SESSION_FLAG_LABELS,
+	SESSION_FLAGS,
+	sessionFlagsFromParam,
+	sessionFlagsToParam,
+} from "../lib/session-flags"
+import { SessionFlagBadges } from "../components/session-flag-badges"
 import { sessionListItems } from "../lib/session-list-items"
 import {
 	asSessionTag,
@@ -101,7 +117,32 @@ const tagDescription = (name: string) => {
 	return tag === undefined ? undefined : SESSION_TAG_DESCRIPTIONS[tag]
 }
 
+// Every flag in a fixed order, counts filled from the facet.
+function flagOptions(counts: ReadonlyArray<FilterOption>): FilterOption[] {
+	return SESSION_FLAGS.map((flag) => ({
+		name: flag,
+		count: counts.find((item) => item.name === flag)?.count ?? 0,
+	}))
+}
+
+const flagLabel = (name: string) => {
+	const flag = asSessionFlag(name)
+	return flag === undefined ? name : SESSION_FLAG_LABELS[flag]
+}
+
+const flagDot = (name: string) => {
+	const flag = asSessionFlag(name)
+	if (flag === undefined) return undefined
+	return <span aria-hidden className={cn("size-2 shrink-0 rounded-full", SESSION_FLAG_DOTS[flag])} />
+}
+
+const flagDescription = (name: string) => {
+	const flag = asSessionFlag(name)
+	return flag === undefined ? undefined : SESSION_FLAG_DESCRIPTIONS[flag]
+}
+
 const CLEARED_FILTERS = {
+	flags: null,
 	service: null,
 	browser: null,
 	device: null,
@@ -123,6 +164,8 @@ export function SessionsListView() {
 	// Comma-separated in the hash; unknown names are dropped, so a hand-edited URL
 	// cannot send the query a tag it does not know.
 	const selectedTags = sessionTagsFromParam(query.get("tags"))
+	// Any-of, comma-separated in the hash: `flags=crash,killed`.
+	const selectedFlags = sessionFlagsFromParam(query.get("flags"))
 	const errorsOnly = query.get("errors") === "1"
 	const search = query.get("q") || undefined
 	// From the header, not a sidebar section: the environment says which
@@ -140,6 +183,7 @@ export function SessionsListView() {
 		country,
 		pagePath,
 		tags: selectedTags,
+		flags: selectedFlags,
 		errorsOnly,
 		search,
 		env,
@@ -149,23 +193,40 @@ export function SessionsListView() {
 	const facets = useLocalSessionFacets(filters, timeWindow.bounds, scope)
 	const list = useLocalSessions(filters, timeWindow.bounds, scope)
 	const { isPending, error, refetch, fetchNextPage, hasNextPage, isFetchingNextPage } = list
-	const sessions = list.data?.pages.flat() ?? []
+	const loaded = list.data?.pages.flat() ?? []
+	// Each loaded page's flags and last transcript row, by SessionId.
+	const marks = useSessionMarks(
+		loaded.map((session) => session.sessionId),
+		timeWindow.bounds,
+	)
+	const marksOf = (id: string): SessionMarks => marks.data?.get(id) ?? NO_MARKS
+	const sessions = loaded.map((session) => ({
+		...session,
+		lastEventAt: marksOf(session.sessionId).lastEventAt,
+	}))
 
 	const setSingle = (key: string, vals: string[]) => setParams({ [key]: vals.at(-1) ?? null })
 	const setTags = (values: string[]) =>
 		setParams({ tags: sessionTagsToParam(nextTagSelection(selectedTags, values)) })
 	const addTag = (tag: SessionTag) => setTags([...selectedTags, tag])
 	const activeFilterCount =
-		[service, browser, device, country, pagePath, errorsOnly].filter(Boolean).length + selectedTags.length
+		[service, browser, device, country, pagePath, errorsOnly].filter(Boolean).length +
+		selectedTags.length +
+		selectedFlags.length
 	const hasActiveFilters = activeFilterCount > 0
 	const facetData = facets.data
 	// A tier filter already decided what to show; folding its rows would hide the answer.
 	const collapseLowSignal = !selectedTags.some(isQualityTier)
 	// Only sessions still reading `"active"` can cross the live boundary while the
 	// list sits open; a page of ended ones needs no timer at all.
-	const nowMs = useLiveClock({ enabled: sessions.some((session) => session.status === "active") })
+	const nowMs = useLiveClock({ enabled: sessions.some((session) => sessionCanChange(session)) })
 	const [expandedRuns, setExpandedRuns] = useState<ReadonlySet<string>>(() => new Set())
-	const items = sessionListItems(sessions, { collapse: collapseLowSignal, expanded: expandedRuns, nowMs })
+	const items = sessionListItems(sessions, {
+		collapse: collapseLowSignal,
+		expanded: expandedRuns,
+		nowMs,
+		keep: (session) => flagCount(marksOf(session.sessionId)) > 0,
+	})
 	const toggleRun = (key: string) =>
 		setExpandedRuns((previous) => {
 			const next = new Set(previous)
@@ -182,6 +243,17 @@ export function SessionsListView() {
 					checked={errorsOnly}
 					onChange={(checked) => setParams({ errors: checked ? "1" : null })}
 					count={facetData?.errorCount}
+				/>
+				{/* What happened to the session: a report, a crash or kill reported on the
+				    next launch, or a replay kept by a trigger. Any ticked flag matches. */}
+				<FilterSection
+					title="Flagged"
+					options={facetData ? flagOptions(facetData.flag) : []}
+					selected={selectedFlags}
+					onChange={(values) => setParams({ flags: sessionFlagsToParam(values) })}
+					getOptionLabel={flagLabel}
+					getOptionDescription={flagDescription}
+					renderOptionIcon={flagDot}
 				/>
 				{/* The cheapest cut through the noise: "Engaged" alone drops bots,
 				    bounces, idle tabs and glances. Every ticked tag is required. */}
@@ -294,8 +366,10 @@ export function SessionsListView() {
 								<SessionCard
 									key={item.session.sessionId}
 									session={item.session}
+									marks={marksOf(item.session.sessionId)}
 									lowSignal={item.lowSignal}
 									live={isLocalSessionLive(item.session, nowMs)}
+									idle={localSessionState(item.session, nowMs) === "idle"}
 									href={hrefFor(
 										`/sessions/${encodeURIComponent(item.session.sessionId)}`,
 										query,
@@ -325,12 +399,17 @@ export function SessionsListView() {
  */
 function SessionCard({
 	session,
+	marks,
 	href,
 	live,
+	idle,
 	lowSignal,
 	onFilterTag,
 }: {
-	session: SessionListRow
+	session: SessionListRow & { readonly lastEventAt?: string }
+	marks: SessionMarks
+	/** No `ended` row and idle past 30 minutes: read as ended (see `localSessionState`). */
+	idle: boolean
 	href: string
 	/** Recent heartbeat, not just `status === "active"`; see `isLocalSessionLive`. */
 	live: boolean
@@ -371,11 +450,15 @@ function SessionCard({
 					>
 						{label}
 					</a>
-					<StatusDot tone={live ? "ok" : "neutral"} title={live ? "live" : "ended"} />
+					<StatusDot
+						tone={live ? "ok" : "neutral"}
+						title={live ? "live" : idle ? "ended (idle 30 minutes, no end row)" : "ended"}
+					/>
 					<span className="shrink-0 font-mono text-xs text-muted-foreground">
 						{shortId(session.sessionId, "session", { length: 8 })} ·{" "}
 						{formatSessionDuration(localSessionDurationMs(session))}
 					</span>
+					<SessionFlagBadges flags={marks.flags} />
 					<SessionTags tags={session.tags} onFilter={onFilterTag} />
 				</div>
 				<div className="mt-1 flex items-center gap-3 text-xs text-muted-foreground">
@@ -506,6 +589,12 @@ function QuietRunRow({
 		</button>
 	)
 }
+
+const flagCount = (marks: SessionMarks) =>
+	Number(marks.flags.feedback) +
+	Number(marks.flags.crash) +
+	Number(marks.flags.killed) +
+	Number(marks.flags.replay !== null)
 
 function Stat({ icon, value, title }: { icon: ReactNode; value: number; title: string }) {
 	return (

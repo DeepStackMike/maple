@@ -11,6 +11,7 @@ describe("parseRoute", () => {
 			"service-map",
 			"errors",
 			"sessions",
+			"reports",
 			"analytics",
 		]) {
 			expect(parseRoute(`/${name}`)).toEqual({ name })

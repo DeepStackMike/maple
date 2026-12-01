@@ -35,6 +35,29 @@ export {
 	internalTrafficCondition,
 	type InternalTrafficMode,
 } from "./queries/internal-traffic"
+// Feedback, crashes, kills and kept replays per session (Harbr fork).
+export {
+	SESSION_FLAGS,
+	CRASH_KINDS,
+	KILL_KINDS,
+	EXIT_KINDS,
+	FEEDBACK_EVENT,
+	REPLAY_TRIGGER,
+	sessionFlagCondition,
+	sessionFlagsCondition,
+	sessionFlagMarksQuery,
+	sessionExitKindsQuery,
+	reportEventsQuery,
+	reportSpansQuery,
+	reportSessionsQuery,
+	type SessionFlag,
+	type SessionFlagMarksOutput,
+	type SessionExitKindsOutput,
+	type SessionScopeOpts,
+	type ReportEventOutput,
+	type ReportSpanOutput,
+	type ReportSessionOutput,
+} from "./queries/session-flags"
 
 // Shared row-schema codecs (ClickHouse `FORMAT JSON` 64-bit-int-as-string coercion).
 export { CHNumber } from "./schema"
@@ -146,6 +169,7 @@ export {
 export {
 	sessionReplaysListQuery,
 	sessionReplaysFacetsQuery,
+	sessionFlagFacetsQuery,
 	sessionResourceAttributeBreakdownQuery,
 	sessionEnvironmentsQuery,
 	getSessionReplayQuery,

@@ -51,7 +51,13 @@ const summarize = (tiers: ReadonlyArray<{ readonly tag: SessionTag; readonly cou
  */
 export function sessionListItems<S extends ListableSession>(
 	sessions: ReadonlyArray<S>,
-	options: { readonly collapse: boolean; readonly expanded: ReadonlySet<string>; readonly nowMs: number },
+	options: {
+		readonly collapse: boolean
+		readonly expanded: ReadonlySet<string>
+		readonly nowMs: number
+		/** Sessions never folded or dimmed, whatever their tier (Harbr: flagged ones). */
+		readonly keep?: (session: S) => boolean
+	},
 ): Array<SessionListItem<S>> {
 	const items: Array<SessionListItem<S>> = []
 	let run: Array<S> = []
@@ -69,7 +75,7 @@ export function sessionListItems<S extends ListableSession>(
 	}
 
 	for (const session of sessions) {
-		const lowSignal = isLowSignal(session, options.nowMs)
+		const lowSignal = isLowSignal(session, options.nowMs) && !(options.keep?.(session) ?? false)
 		if (options.collapse && lowSignal) {
 			run.push(session)
 			continue

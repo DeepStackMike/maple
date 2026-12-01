@@ -20,6 +20,7 @@ import type { DateTime } from "effect"
 import * as CH from "@maple-dev/effect-orm/expr"
 import { resourceEnvLabel, servicesIn } from "./environment"
 import { internalTrafficCondition, type InternalTrafficMode } from "./internal-traffic"
+import { sessionFlagCondition, sessionFlagsCondition, type SessionFlag } from "./session-flags"
 import { compileFnCallCond } from "@maple-dev/effect-orm/clickhouse"
 import * as T from "@maple-dev/effect-orm/clickhouse"
 import { inSubquery, param } from "@maple-dev/effect-orm/clickhouse"
@@ -194,6 +195,8 @@ export interface SessionReplaysListOpts {
 	pagePath?: string
 	/** Only sessions carrying every one of these tags (see session-tags.ts). */
 	tags?: ReadonlyArray<SessionTag>
+	/** Only sessions carrying any of these flags: feedback, crash, killed, replay (see session-flags.ts). */
+	flags?: ReadonlyArray<SessionFlag>
 	/**
 	 * Keyset cursor: the (StartTime, SessionId) of the last row of the previous
 	 * page, matching this query's `ORDER BY startTime DESC, sessionId DESC`.
@@ -366,6 +369,7 @@ function sessionReplaysListBase(opts: SessionReplaysListOpts) {
 			// SessionId is version-invariant, so this is row-level like the rest.
 			CH.when(opts.pagePath, (v: string) => inSubquery($.SessionId, pageVisitSessions(v))),
 			tagFilter(opts.tags, $),
+			sessionFlagsCondition($.SessionId, opts.flags),
 			// Version-invariant, so the keyset can sit in WHERE ahead of the GROUP BY
 			// rather than becoming another post-aggregate predicate.
 			CH.when(opts.cursor, (c: { startTime: DateTime.Utc; sessionId?: string }) =>
@@ -584,19 +588,21 @@ export interface SessionReplaysFacetsOpts {
 	pagePath?: string
 	/** Required tags — excluded from their own (tag) branch. */
 	tags?: ReadonlyArray<SessionTag>
+	/** Any of these flags — excluded from their own (flag) branches. */
+	flags?: ReadonlyArray<SessionFlag>
 }
 
 export type SessionReplaysFacetsOutput = FacetOutput
 
-type SessionFacetKey = "service" | "browser" | "country" | "device" | "group" | "page" | "tag"
+type SessionFacetKey = "service" | "browser" | "country" | "device" | "group" | "page" | "tag" | "flag"
 
-export function sessionReplaysFacetsQuery(
+// The facet branches' shared WHERE: every filter but the one named by `exclude`.
+function sessionFacetWhere(
 	opts: SessionReplaysFacetsOpts,
-): CHUnionQuery<SessionReplaysFacetsOutput> {
-	const baseWhere = (
-		$: ColumnAccessor<typeof SessionReplays.columns>,
-		exclude?: SessionFacetKey,
-	): Array<CH.Condition | undefined> => [
+	$: ColumnAccessor<typeof SessionReplays.columns>,
+	exclude?: SessionFacetKey,
+): Array<CH.Condition | undefined> {
+	return [
 		$.OrgId.eq(orgIdParam),
 		$.StartTime.gte(param.dateTime("startTime")),
 		$.StartTime.lte(param.dateTime("endTime")),
@@ -622,7 +628,40 @@ export function sessionReplaysFacetsQuery(
 			? undefined
 			: CH.when(opts.pagePath, (v: string) => inSubquery($.SessionId, pageVisitSessions(v))),
 		exclude === "tag" ? undefined : tagFilter(opts.tags, $),
+		exclude === "flag" ? undefined : sessionFlagsCondition($.SessionId, opts.flags),
 	]
+}
+
+/**
+ * Sessions per flag (Harbr's Sessions sidebar), each counted under every other
+ * filter but without the flag selection. A query of its own rather than four
+ * more branches of `sessionReplaysFacetsQuery`: each reads `session_events` and
+ * the exit spans, which none of those does.
+ */
+export function sessionFlagFacetsQuery(
+	opts: SessionReplaysFacetsOpts,
+): CHUnionQuery<SessionReplaysFacetsOutput> {
+	const flagFacet = (flag: SessionFlag) =>
+		from(SessionReplays)
+			.select(($) => ({
+				name: CH.lit(flag),
+				count: CH.uniq($.SessionId),
+				facetType: CH.lit("flag"),
+			}))
+			.where(($) => [...sessionFacetWhere(opts, $, "flag"), sessionFlagCondition($.SessionId, flag)])
+	return unionAll(
+		flagFacet("feedback"),
+		flagFacet("crash"),
+		flagFacet("killed"),
+		flagFacet("replay"),
+	).format("JSON")
+}
+
+export function sessionReplaysFacetsQuery(
+	opts: SessionReplaysFacetsOpts,
+): CHUnionQuery<SessionReplaysFacetsOutput> {
+	const baseWhere = ($: ColumnAccessor<typeof SessionReplays.columns>, exclude?: SessionFacetKey) =>
+		sessionFacetWhere(opts, $, exclude)
 
 	const makeFacet = (
 		facetType: SessionFacetKey,
@@ -803,6 +842,7 @@ export function sessionReplaysFacetsQuery(
 				CH.when(opts.search, (v: string) => $.UrlInitial.ilike(`%${v}%`)),
 				CH.when(opts.pagePath, (v: string) => inSubquery($.SessionId, pageVisitSessions(v))),
 				tagFilter(opts.tags, $),
+				sessionFlagsCondition($.SessionId, opts.flags),
 				$.ErrorCount.gt(0),
 			]),
 	).format("JSON")

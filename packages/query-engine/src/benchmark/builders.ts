@@ -895,6 +895,14 @@ export const builderFixtures: ReadonlyArray<BuilderFixture> = [
 		compile: () => CH.compileUnionUnsafe(CH.sessionReplaysFacetsQuery({ tags: ["engaged"] }), window),
 	},
 	{
+		// Harbr: sessions per flag, counted under every filter but the flag selection.
+		module: "session-replays",
+		name: "sessionFlagFacetsQuery",
+		label: "flagged",
+		compile: () =>
+			CH.compileUnionUnsafe(CH.sessionFlagFacetsQuery({ flags: ["crash"], services: ["reef-mobile"] }), window),
+	},
+	{
 		module: "session-replays",
 		name: "getSessionReplayQuery",
 		label: "default",

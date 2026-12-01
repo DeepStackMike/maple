@@ -13,6 +13,7 @@ import { ServiceDetailView } from "./views/service-detail-view"
 import { ServiceMapView } from "./views/service-map-view"
 import { SessionsListView } from "./views/sessions-list-view"
 import { SessionDetailView } from "./views/session-detail-view"
+import { ReportsView } from "./views/reports-view"
 import { AnalyticsView } from "./views/analytics-view"
 import { QueryView } from "./views/query-view"
 import { canGoBackInApp, decodeSegment, goBack, useLocation } from "./lib/router"
@@ -41,6 +42,7 @@ type Route =
 	| { name: "errors" }
 	| { name: "sessions" }
 	| { name: "session-detail"; sessionId: string }
+	| { name: "reports" }
 	| { name: "analytics" }
 	| { name: "query" }
 
@@ -64,6 +66,7 @@ export function parseRoute(path: string): Route {
 	if (path.startsWith("/service-map")) return { name: "service-map" }
 	if (path.startsWith("/services")) return { name: "services" }
 	if (path.startsWith("/sessions")) return { name: "sessions" }
+	if (path.startsWith("/reports")) return { name: "reports" }
 	if (path.startsWith("/analytics")) return { name: "analytics" }
 	if (path.startsWith("/query")) return { name: "query" }
 	// `/` and `/home` both land here, and so does anything unrecognized: an
@@ -79,6 +82,7 @@ function activeSection(route: Route): Section {
 	if (route.name === "services" || route.name === "service-detail") return "services"
 	if (route.name === "service-map") return "service-map"
 	if (route.name === "sessions" || route.name === "session-detail") return "sessions"
+	if (route.name === "reports") return "reports"
 	if (route.name === "analytics") return "analytics"
 	if (route.name === "query") return "query"
 	return "home"
@@ -184,6 +188,8 @@ export function App() {
 										<LogsView />
 									) : route.name === "sessions" ? (
 										<SessionsListView />
+									) : route.name === "reports" ? (
+										<ReportsView />
 									) : route.name === "analytics" ? (
 										<AnalyticsView />
 									) : route.name === "query" ? (

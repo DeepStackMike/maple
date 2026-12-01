@@ -10,6 +10,7 @@ import {
 	GaugeIcon,
 	LaptopIcon,
 	LayersIcon,
+	MessagesIcon,
 	NetworkNodesIcon,
 	PlayRotateClockwiseIcon,
 	PulseIcon,
@@ -48,6 +49,7 @@ export type Section =
 	| "service-map"
 	| "errors"
 	| "sessions"
+	| "reports"
 	| "analytics"
 	| "query"
 
@@ -88,7 +90,11 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: ReadonlyArray<NavItem> }
 	},
 	{
 		label: "Triage",
-		items: [{ section: "errors", label: "Errors", icon: CircleWarningIcon }],
+		items: [
+			{ section: "errors", label: "Errors", icon: CircleWarningIcon },
+			// Harbr: feedback reports, crashes and kills (views/reports-view.tsx).
+			{ section: "reports", label: "Reports", icon: MessagesIcon },
+		],
 	},
 ]
 

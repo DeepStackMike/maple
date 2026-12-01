@@ -6145,6 +6145,86 @@ SELECT
         LIMIT 100
         FORMAT JSON
 
+-- builder:session-replays:sessionFlagFacetsQuery:flagged  [03c8cc89]
+SELECT
+          'feedback' AS name,
+          uniq(session_replays.SessionId) AS count,
+          'flag' AS facetType
+        FROM session_replays
+        WHERE session_replays.OrgId = 'org_sql_catalog'
+          AND session_replays.StartTime >= '2026-01-01 10:30:00'
+          AND session_replays.StartTime <= '2026-01-03 14:15:00'
+          AND session_replays.ServiceName IN ('reef-mobile')
+          AND session_replays.SessionId IN (SELECT
+          session_events.SessionId AS SessionId
+        FROM session_events
+        WHERE session_events.OrgId = 'org_sql_catalog'
+          AND session_events.Timestamp >= '2026-01-01 10:30:00'
+          AND (Type = 'custom' AND Message = 'feedback.report'))
+UNION ALL
+SELECT
+          'crash' AS name,
+          uniq(session_replays.SessionId) AS count,
+          'flag' AS facetType
+        FROM session_replays
+        WHERE session_replays.OrgId = 'org_sql_catalog'
+          AND session_replays.StartTime >= '2026-01-01 10:30:00'
+          AND session_replays.StartTime <= '2026-01-03 14:15:00'
+          AND session_replays.ServiceName IN ('reef-mobile')
+          AND (session_replays.SessionId IN (SELECT
+          session_events.SessionId AS SessionId
+        FROM session_events
+        WHERE session_events.OrgId = 'org_sql_catalog'
+          AND session_events.Timestamp >= '2026-01-01 10:30:00'
+          AND (Type = 'error' AND (match(Message, '^NativeExit: crash(:|$)') OR startsWith(Message, 'JsFatal: ')))) OR session_replays.SessionId IN (SELECT
+          SpanAttributes['session.id'] AS SessionId
+        FROM traces
+        WHERE traces.OrgId = 'org_sql_catalog'
+          AND traces.Timestamp >= toDateTime('2026-01-01 10:30:00') - INTERVAL 604800 SECOND
+          AND traces.Timestamp <= '2026-01-03 14:15:00'
+          AND SpanName IN ('app.diagnostic', 'app.unclean_exit', 'app.js_error') AND multiIf(SpanAttributes['reef.exit.kind'] != '', SpanAttributes['reef.exit.kind'], SpanAttributes['conch.diagnostic.kind']) IN ('crash', 'js_fatal')
+          AND SpanAttributes['session.id'] != ''))
+UNION ALL
+SELECT
+          'killed' AS name,
+          uniq(session_replays.SessionId) AS count,
+          'flag' AS facetType
+        FROM session_replays
+        WHERE session_replays.OrgId = 'org_sql_catalog'
+          AND session_replays.StartTime >= '2026-01-01 10:30:00'
+          AND session_replays.StartTime <= '2026-01-03 14:15:00'
+          AND session_replays.ServiceName IN ('reef-mobile')
+          AND (session_replays.SessionId IN (SELECT
+          session_events.SessionId AS SessionId
+        FROM session_events
+        WHERE session_events.OrgId = 'org_sql_catalog'
+          AND session_events.Timestamp >= '2026-01-01 10:30:00'
+          AND (Type = 'error' AND match(Message, '^NativeExit: (unclean_exit|cpu_exception|disk_write)(:|$)'))) OR session_replays.SessionId IN (SELECT
+          SpanAttributes['session.id'] AS SessionId
+        FROM traces
+        WHERE traces.OrgId = 'org_sql_catalog'
+          AND traces.Timestamp >= toDateTime('2026-01-01 10:30:00') - INTERVAL 604800 SECOND
+          AND traces.Timestamp <= '2026-01-03 14:15:00'
+          AND SpanName IN ('app.diagnostic', 'app.unclean_exit', 'app.js_error') AND multiIf(SpanAttributes['reef.exit.kind'] != '', SpanAttributes['reef.exit.kind'], SpanAttributes['conch.diagnostic.kind']) IN ('unclean_exit', 'cpu_exception', 'disk_write')
+          AND SpanAttributes['session.id'] != ''))
+UNION ALL
+SELECT
+          'replay' AS name,
+          uniq(session_replays.SessionId) AS count,
+          'flag' AS facetType
+        FROM session_replays
+        WHERE session_replays.OrgId = 'org_sql_catalog'
+          AND session_replays.StartTime >= '2026-01-01 10:30:00'
+          AND session_replays.StartTime <= '2026-01-03 14:15:00'
+          AND session_replays.ServiceName IN ('reef-mobile')
+          AND session_replays.SessionId IN (SELECT
+          session_events.SessionId AS SessionId
+        FROM session_events
+        WHERE session_events.OrgId = 'org_sql_catalog'
+          AND session_events.Timestamp >= '2026-01-01 10:30:00'
+          AND (Type = 'custom' AND Message = 'maple.session.replay_trigger'))
+FORMAT JSON
+
 -- builder:session-replays:sessionReplayChunkIndexQuery:default  [ee1e0400]
 SELECT
           session_replay_events.ChunkSeq AS chunkSeq,

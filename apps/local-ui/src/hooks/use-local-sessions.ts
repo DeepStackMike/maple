@@ -6,6 +6,7 @@ import type { FilterOption } from "@maple/ui/components/filters/filter-section"
 import { boundsKey, executeLocalCompiledQuery, localParams, noCursor } from "@/lib/query"
 import { projectKey, scopedPlaceholder, scopedQueryFn, type ProjectScope } from "../lib/project-scope"
 import { sessionTagsOf, type SessionTag } from "../lib/session-tags"
+import type { SessionFlag } from "../lib/session-flags"
 import type { TimeBounds } from "../lib/time"
 import { windowed } from "../lib/query-cache"
 import { useInternalTrafficFilter } from "./use-internal-traffic"
@@ -41,6 +42,8 @@ export interface SessionFilters {
 	pagePath?: string
 	/** Only sessions carrying every one of these tags (see `lib/session-tags.ts`). */
 	tags?: ReadonlyArray<SessionTag>
+	/** Only sessions with any of these flags (see `lib/session-flags.ts`). */
+	flags?: ReadonlyArray<SessionFlag>
 }
 
 /** A list row plus its rule-based tags, derived once here rather than per render. */
@@ -50,6 +53,8 @@ export interface SessionListRow extends SessionReplaysListOutput {
 
 const tagsOrUndefined = (tags: ReadonlyArray<SessionTag> | undefined) =>
 	tags && tags.length > 0 ? tags : undefined
+const flagsOrUndefined = (flags: ReadonlyArray<SessionFlag> | undefined) =>
+	flags && flags.length > 0 ? flags : undefined
 
 /**
  * Infinite list of browser sessions, newest first (keyset on StartTime).
@@ -84,6 +89,7 @@ export function useLocalSessions(filters: SessionFilters, bounds: TimeBounds, pr
 						search: filters.search,
 						pagePath: filters.pagePath,
 						tags: tagsOrUndefined(filters.tags),
+						flags: flagsOrUndefined(filters.flags),
 					}),
 					localParams(bounds),
 				)
@@ -112,6 +118,8 @@ export interface SessionFacets {
 	readonly page: ReadonlyArray<FilterOption>
 	/** Sessions per tag, each counted under the other selected tags; absent tags have none. */
 	readonly tag: ReadonlyArray<FilterOption>
+	/** Sessions per flag (feedback, crash, killed, replay), each counted without the flag selection. */
+	readonly flag: ReadonlyArray<FilterOption>
 	/** Distinct sessions with at least one error, for the toggle count. */
 	readonly errorCount: number
 	/** Sessions in the window under every active filter, not just the loaded pages. */
@@ -127,6 +135,7 @@ const EMPTY_FACETS: SessionFacets = {
 	country: [],
 	page: [],
 	tag: [],
+	flag: [],
 	errorCount: 0,
 	total: undefined,
 	live: undefined,
@@ -141,28 +150,39 @@ export function useLocalSessionFacets(filters: SessionFilters, bounds: TimeBound
 	const placeholder = scopedPlaceholder(project)
 	const internalTraffic = useInternalTrafficFilter()
 	return useQuery<SessionFacets>({
-		...windowed(["local", "session-facets", filters, internalTraffic, projectKey(project), boundsKey(bounds)]),
+		...windowed([
+			"local",
+			"session-facets",
+			filters,
+			internalTraffic,
+			projectKey(project),
+			boundsKey(bounds),
+		]),
 		staleTime: 30_000,
 		queryFn: scopedQueryFn(project, async ({ signal }) => {
-			const compiled = CH.compileUnion(
-				CH.sessionReplaysFacetsQuery({
-					serviceName: filters.service,
-					// A page-wide scope, so it narrows every branch — the service
-					// facet then lists only the project's services.
-					services: project.services,
-					browser: filters.browser,
-					deviceType: filters.device,
-					country: filters.country,
-					environment: filters.env,
-					internalTraffic,
-					hasErrors: filters.errorsOnly,
-					search: filters.search,
-					pagePath: filters.pagePath,
-					tags: tagsOrUndefined(filters.tags),
-				}),
-				localParams(bounds),
-			)
-			const rows = await executeLocalCompiledQuery(compiled, signal)
+			const facetOpts = {
+				serviceName: filters.service,
+				// A page-wide scope, so it narrows every branch — the service
+				// facet then lists only the project's services.
+				services: project.services,
+				browser: filters.browser,
+				deviceType: filters.device,
+				country: filters.country,
+				environment: filters.env,
+				internalTraffic,
+				hasErrors: filters.errorsOnly,
+				search: filters.search,
+				pagePath: filters.pagePath,
+				tags: tagsOrUndefined(filters.tags),
+				flags: flagsOrUndefined(filters.flags),
+			}
+			const compiled = CH.compileUnion(CH.sessionReplaysFacetsQuery(facetOpts), localParams(bounds))
+			// Harbr: counts per flag, a query of its own (it reads session_events and the exit spans).
+			const flagCompiled = CH.compileUnion(CH.sessionFlagFacetsQuery(facetOpts), localParams(bounds))
+			const [rows, flagRows] = await Promise.all([
+				executeLocalCompiledQuery(compiled, signal),
+				executeLocalCompiledQuery(flagCompiled, signal),
+			])
 
 			const count = (facetType: string): number | undefined => {
 				const row = rows.find((candidate) => candidate.facetType === facetType)
@@ -181,6 +201,9 @@ export function useLocalSessionFacets(filters: SessionFilters, bounds: TimeBound
 				country: pick("country"),
 				page: pick("page"),
 				tag: pick("tag"),
+				flag: flagRows
+					.filter((row) => row.facetType === "flag" && row.name)
+					.map((row) => ({ name: row.name, count: row.count })),
 				errorCount: count("error") ?? 0,
 				total: count("total"),
 				live: count("live"),

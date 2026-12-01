@@ -54,7 +54,15 @@ import { formatSessionDuration } from "@maple/ui/lib/replay-format"
 import { gradientFor, hostFromUrl, isMobileDevice } from "@maple/ui/lib/replay"
 import { useLiveClock } from "../hooks/use-live-clock"
 import { ErrorState } from "../components/view-states"
-import { isLocalSessionLive, localSessionDurationMs } from "../lib/session-liveness"
+import {
+	isLocalSessionLive,
+	localSessionDurationMs,
+	localSessionState,
+	sessionCanChange,
+	type LocalSessionState,
+} from "../lib/session-liveness"
+import { NO_MARKS, useSessionMarks } from "../hooks/use-session-flags"
+import { SessionFlagBadges } from "../components/session-flag-badges"
 import { RefreshButton } from "../components/toolbar"
 import {
 	MarkerDot,
@@ -141,8 +149,22 @@ export function SessionDetailView({ sessionId, backLabel, onBack }: SessionDetai
 	// "ended" from an unload handler that a killed tab, a crash or a slept phone
 	// never runs, leaving the row "active" for good. The clock only ticks while
 	// the row still claims to be active, so the badge expires on its own.
-	const nowMs = useLiveClock({ enabled: session?.status === "active" })
-	const isActive = session ? isLocalSessionLive(session, nowMs) : false
+	// Flags and the newest transcript row: React Native's heartbeat lags its
+	// transcript, so the idle rule reads both.
+	const marksQuery = useSessionMarks(
+		spanWindow ? [sessionId] : [],
+		spanWindow
+			? {
+					startTime: toClickHouseDateTime(spanWindow.startMs),
+					endTime: toClickHouseDateTime(spanWindow.endMs),
+				}
+			: { startTime: "", endTime: "" },
+	)
+	const marks = marksQuery.data?.get(sessionId) ?? NO_MARKS
+	const timed = session ? { ...session, lastEventAt: marks.lastEventAt } : undefined
+	const nowMs = useLiveClock({ enabled: timed ? sessionCanChange(timed) : false })
+	const isActive = timed ? isLocalSessionLive(timed, nowMs) : false
+	const state: LocalSessionState = timed ? localSessionState(timed, nowMs) : "ended"
 	const hasError = (session?.errorCount ?? 0) > 0
 
 	// Transcript → player. The recording's clock starts at its first rrweb event,
@@ -264,7 +286,8 @@ export function SessionDetailView({ sessionId, backLabel, onBack }: SessionDetai
 										<h2 className="truncate text-xl font-semibold tracking-tight">
 											{identity}
 										</h2>
-										<StatusBadge active={isActive} />
+										<StatusBadge state={state} />
+										<SessionFlagBadges flags={marks.flags} />
 									</div>
 									<div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
 										<span
@@ -295,7 +318,7 @@ export function SessionDetailView({ sessionId, backLabel, onBack }: SessionDetai
 									value={
 										isActive
 											? "Live"
-											: formatSessionDuration(localSessionDurationMs(session))
+											: formatSessionDuration(localSessionDurationMs(timed ?? session))
 									}
 								/>
 								<Stat label="Active" value={statDuration(activity.activeMs)} />
@@ -902,8 +925,8 @@ function displayName(session: SessionDetail, sessionId: string): string {
 	return session.userName || session.userEmail || session.userId || sessionId
 }
 
-function StatusBadge({ active }: { active: boolean }) {
-	if (active) {
+function StatusBadge({ state }: { state: LocalSessionState }) {
+	if (state === "live") {
 		return (
 			<span className="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 text-xs font-medium text-success">
 				<span className="relative flex size-1.5">
@@ -914,9 +937,18 @@ function StatusBadge({ active }: { active: boolean }) {
 			</span>
 		)
 	}
+	const [label, title] =
+		state === "idle"
+			? [
+					"Ended · idle",
+					"No end row and no activity for 30 minutes, so read as ended at its last activity",
+				]
+			: state === "quiet"
+				? ["Quiet", "No end row yet, and no activity for over five minutes"]
+				: ["Ended", undefined]
 	return (
-		<Badge variant="muted" pill>
-			Ended
+		<Badge variant="muted" pill title={title} data-session-state={state}>
+			{label}
 		</Badge>
 	)
 }
