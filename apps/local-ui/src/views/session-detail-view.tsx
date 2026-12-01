@@ -67,6 +67,7 @@ import { RefreshButton } from "../components/toolbar"
 import {
 	MarkerDot,
 	recordedMarker,
+	replayModeOf,
 	SessionReplaySection,
 	type ActiveMarker,
 	type ReplayMarker,
@@ -178,7 +179,11 @@ export function SessionDetailView({ sessionId, backLabel, onBack }: SessionDetai
 	// highlighted row can follow it.
 	const [playheadMs, setPlayheadMs] = useState(0)
 	const [playerReady, setPlayerReady] = useState(false)
-	const replay = useLocalSessionReplay(sessionId, recordedMarker(session?.resourceAttributes) !== false)
+	const replay = useLocalSessionReplay(
+		sessionId,
+		recordedMarker(session?.resourceAttributes) !== false || replayModeOf(session?.resourceAttributes) === "buffer",
+		isActive,
+	)
 	const baseMs = replay.data?.baseTimestampMs
 	const offsetFor = (event: SessionTranscriptOutput): number | undefined => {
 		if (baseMs === undefined) return undefined

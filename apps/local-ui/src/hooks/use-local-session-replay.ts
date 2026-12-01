@@ -96,12 +96,23 @@ export function assembleReplay(rows: ReadonlyArray<SessionReplayEventsOutput>): 
 	}
 }
 
+/**
+ * How long a loaded recording is trusted. A session still recording gains chunks every few seconds
+ * (and a buffer-mode session gains its whole kept minute at once when it triggers), so its copy
+ * goes stale quickly; an ended one is trusted longer. It used
+ * to be cached for the life of the tab, so a session first opened while live kept showing its
+ * first chunk (seen 2026-12-01: three seconds of a seven-minute replay).
+ */
+export const REPLAY_STALE_MS = { live: 15_000, ended: 60_000 } as const
+
 /** Every rrweb chunk for one session, assembled into a playable stream. */
-export function useLocalSessionReplay(sessionId: string | undefined, enabled = true) {
+export function useLocalSessionReplay(sessionId: string | undefined, enabled = true, live = false) {
 	return useQuery<LocalSessionReplay>({
 		queryKey: ["local", "session-replay", sessionId],
 		enabled: !!sessionId && enabled,
-		staleTime: Number.POSITIVE_INFINITY,
+		// No timed refetch: new chunks rebuild the player. A stale copy is refetched when the page
+		// is revisited or regains focus; the player keeps its place across the rebuild.
+		staleTime: live ? REPLAY_STALE_MS.live : REPLAY_STALE_MS.ended,
 		queryFn: async () => {
 			const compiled = CH.compile(CH.sessionReplayEventsQuery({ limit: CHUNK_LIMIT }), {
 				orgId: LOCAL_ORG_ID,

@@ -42,6 +42,32 @@ export function recordedMarker(resourceAttributes: string | null | undefined): b
 	}
 }
 
+/** `maple.session.replay_mode` from the session's resource attributes (`buffer`, `record`), if set. */
+export function replayModeOf(resourceAttributes: string | null | undefined): string | undefined {
+	if (!resourceAttributes) return undefined
+	try {
+		const parsed: unknown = JSON.parse(resourceAttributes)
+		if (!isPlainObject(parsed)) return undefined
+		const mode = parsed["maple.session.replay_mode"]
+		return typeof mode === "string" && mode !== "" ? mode : undefined
+	} catch {
+		return undefined
+	}
+}
+
+/** What to say when a session has no recording to play, so a discarded buffer does not read as a fault. */
+export function emptyReplayMessage(opts: { recorded: boolean | undefined; mode: string | undefined; active: boolean }): string {
+	if (opts.mode === "buffer") {
+		return opts.active
+			? "Buffer mode: the recording is held on the server and kept only if an error or a feedback report happens in this session."
+			: "Buffer mode: nothing in this session kept its recording (no error or feedback report), so it was deleted after two minutes, as designed."
+	}
+	if (opts.recorded === false) return "Not recorded: the SDK had replay disabled or unsampled for this session."
+	return opts.active
+		? "No replay chunks stored yet. The SDK uploads every few seconds while the page is open."
+		: "No replay chunks stored for this session."
+}
+
 export type ReplayMarkerKind = "click" | "error" | "navigation" | "input" | "custom"
 
 /** A transcript event placed on the scrubber, at its offset on the playback clock. */
@@ -144,14 +170,12 @@ export const SessionReplaySection = forwardRef<ReplayPlayerHandle, SessionReplay
 		ref,
 	) {
 		const recorded = recordedMarker(resourceAttributes)
-		const replay = useLocalSessionReplay(sessionId, recorded !== false)
+		const mode = replayModeOf(resourceAttributes)
+		// A buffer-mode session says recorded: false until it triggers, and still has chunks once it has.
+		const replay = useLocalSessionReplay(sessionId, recorded !== false || mode === "buffer", active)
 
-		if (recorded === false) {
-			return (
-				<p className="text-sm text-muted-foreground">
-					Not recorded: the SDK had replay disabled or unsampled for this session.
-				</p>
-			)
+		if (recorded === false && mode !== "buffer") {
+			return <p className="text-sm text-muted-foreground">{emptyReplayMessage({ recorded, mode, active })}</p>
 		}
 		if (replay.isPending) {
 			return (
@@ -162,13 +186,7 @@ export const SessionReplaySection = forwardRef<ReplayPlayerHandle, SessionReplay
 		}
 		if (failedWithoutData(replay)) return <ErrorState label="replay" error={replay.error} />
 		if (replay.data.events.length < 2) {
-			return (
-				<p className="text-sm text-muted-foreground">
-					{active
-						? "No replay chunks stored yet. The SDK uploads every few seconds while the page is open."
-						: "No replay chunks stored for this session."}
-				</p>
-			)
+			return <p className="text-sm text-muted-foreground">{emptyReplayMessage({ recorded, mode, active })}</p>
 		}
 		return (
 			<ReplayPlayer
@@ -272,6 +290,8 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
 	// a second to move a highlight is a cost with no visible return. The scrubber
 	// keeps the unquantized `currentMs`.
 	const tick = Math.floor(currentMs / PLAYHEAD_TICK_MS)
+	const lastPositionRef = useRef(0)
+	lastPositionRef.current = currentMs
 	useEffect(() => {
 		callbacks.current.onTimeChange?.(tick * PLAYHEAD_TICK_MS)
 	}, [tick])
@@ -316,10 +336,13 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
 		replayerRef.current = replayer
 		replayer.on(ReplayerEvents.Finish, () => setPlaying(false))
 		replayer.on(ReplayerEvents.Resize, () => fit())
-		setTotalMs(replayer.getMetaData().totalTime)
-		// Render the first frame without starting the clock.
-		replayer.pause(0)
-		setCurrentMs(0)
+		const totalTime = replayer.getMetaData().totalTime
+		setTotalMs(totalTime)
+		// Render the first frame without starting the clock; a rebuild for a refetched stream (a
+		// live session that gained chunks) keeps the place the viewer had reached.
+		const resumeAt = Math.min(lastPositionRef.current, totalTime)
+		replayer.pause(resumeAt)
+		setCurrentMs(resumeAt)
 		setPlaying(false)
 		setSpeed(1)
 		setReady(true)
