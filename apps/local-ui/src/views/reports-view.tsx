@@ -513,7 +513,7 @@ function TriagePanel<T extends Triaged & { readonly at: string }>({
 	const sort = sortFromParam(query.get("sort"))
 	const group = groups.find((candidate) => candidate.key === query.get("group"))
 	const grouped = groupItems(
-		sortItems(filterItems(inStatus, input), sort, (item) => item.at),
+		sortItems(filterItems(inStatus, input), sort, (item) => item.at, (item) => item.triage?.updatedAt),
 		group,
 	)
 	const ordered = grouped.flatMap((bucket) => bucket.items)
@@ -780,11 +780,12 @@ function TriagePanel<T extends Triaged & { readonly at: string }>({
 							aria-label="Sort"
 							value={sort}
 							onChange={(event) =>
-								setParams({ sort: event.target.value === "oldest" ? "oldest" : null })
+								setParams({ sort: event.target.value === "newest" ? null : sortFromParam(event.target.value) })
 							}
 						>
 							<NativeSelectOption value="newest">Newest</NativeSelectOption>
 							<NativeSelectOption value="oldest">Oldest</NativeSelectOption>
+							<NativeSelectOption value="triaged">Recently triaged</NativeSelectOption>
 						</NativeSelect>
 					</label>
 				</span>
@@ -928,7 +929,21 @@ function TriagePanel<T extends Triaged & { readonly at: string }>({
 											data-status={row.item.status}
 											className="flex w-full items-start gap-2 px-4 py-2 text-left hover:bg-accent/40 lg:items-center"
 										>
-											<StatusPill status={row.item.status} className="mt-0.5 w-11 lg:mt-0" />
+											<span className="flex shrink-0 flex-col items-start gap-0.5 lg:w-24 lg:flex-row lg:items-center lg:gap-1.5">
+												<StatusPill
+													status={row.item.status}
+													triage={row.item.triage}
+													className="mt-0.5 w-11 lg:mt-0"
+												/>
+												{row.item.triage && row.item.status !== "new" ? (
+													<span
+														className="text-[10px] text-muted-foreground"
+														data-testid="triaged-when"
+													>
+														{sinceIso(row.item.triage.updatedAt)}
+													</span>
+												) : null}
+											</span>
 											<span
 												className={cn(
 													"min-w-0 flex-1",
@@ -1006,9 +1021,25 @@ const STATUS_FILTER_LABELS = {
 	all: "All",
 } satisfies Record<StatusFilter, string>
 
-function StatusPill({ status, className }: { status: TriageStatus; className?: string }) {
+/** "Done by mike@… on Dec 1, 12:55:32 (3 minutes ago)": who marked it and when, for a tooltip or a line. */
+function triagedSentence(status: TriageStatus, triage: TriageState): string {
+	const verb = status === "done" ? "Marked done" : status === "seen" ? "Marked seen" : "Reopened"
+	const local = triage.updatedAt.replace("T", " ").replace("Z", "")
+	return `${verb} by ${triage.updatedBy} on ${formatLocalDateTime(local)} (${sinceIso(triage.updatedAt)})`
+}
+
+function StatusPill({
+	status,
+	triage,
+	className,
+}: {
+	status: TriageStatus
+	triage?: TriageState | undefined
+	className?: string
+}) {
 	return (
 		<span
+			title={triage ? triagedSentence(status, triage) : status === "new" ? "Nobody has triaged this yet" : undefined}
 			className={cn(
 				"inline-flex shrink-0 items-center justify-center rounded-full px-1.5 py-px text-[10px] font-medium",
 				STATUS_STYLES[status],
@@ -1058,8 +1089,12 @@ function TriageBar({
 				<span className="min-w-0 text-muted-foreground" data-testid="triage-by">
 					{item.triage ? (
 						<>
-							by <span className="break-all text-foreground">{item.triage.updatedBy}</span>,{" "}
-							<span title={item.triage.updatedAt}>{sinceIso(item.triage.updatedAt)}</span>
+							{item.status === "done" ? "Marked done" : item.status === "seen" ? "Marked seen" : "Reopened"} by{" "}
+							<span className="break-all text-foreground">{item.triage.updatedBy}</span> ·{" "}
+							<span title={item.triage.updatedAt}>
+								{sinceIso(item.triage.updatedAt)} (
+								{formatLocalDateTime(item.triage.updatedAt.replace("T", " ").replace("Z", ""))})
+							</span>
 						</>
 					) : (
 						"Nobody has triaged this yet"

@@ -123,18 +123,34 @@ export function facetCounts<T>(
 	return out
 }
 
-export const REPORT_SORTS = ["newest", "oldest"] as const
+export const REPORT_SORTS = ["newest", "oldest", "triaged"] as const
 export type ReportSort = (typeof REPORT_SORTS)[number]
 
 export const sortFromParam = (param: string | null | undefined): ReportSort =>
-	param === "oldest" ? "oldest" : "newest"
+	param === "oldest" ? "oldest" : param === "triaged" ? "triaged" : "newest"
 
-/** By time; ties keep their loaded order. `at` is the warehouse's sortable UTC string. */
-export function sortItems<T>(items: ReadonlyArray<T>, sort: ReportSort, atOf: (item: T) => string): Array<T> {
+/**
+ * By time; ties keep their loaded order. `at` is the warehouse's sortable UTC string. `triaged`
+ * puts the most recently marked first (by the sidecar's ISO `updatedAt`), then the never-marked
+ * ones newest first, so whatever was just marked done is at the top of the Done view.
+ */
+export function sortItems<T>(
+	items: ReadonlyArray<T>,
+	sort: ReportSort,
+	atOf: (item: T) => string,
+	triagedAtOf: (item: T) => string | undefined = () => undefined,
+): Array<T> {
 	const direction = sort === "oldest" ? 1 : -1
 	return items
-		.map((item, index) => ({ item, index, at: atOf(item) }))
-		.sort((a, b) => (a.at === b.at ? a.index - b.index : a.at < b.at ? -direction : direction))
+		.map((item, index) => ({ item, index, at: atOf(item), triagedAt: triagedAtOf(item) }))
+		.sort((a, b) => {
+			if (sort === "triaged" && a.triagedAt !== b.triagedAt) {
+				if (a.triagedAt === undefined) return 1
+				if (b.triagedAt === undefined) return -1
+				return a.triagedAt < b.triagedAt ? 1 : -1
+			}
+			return a.at === b.at ? a.index - b.index : a.at < b.at ? -direction : direction
+		})
 		.map((entry) => entry.item)
 }
 

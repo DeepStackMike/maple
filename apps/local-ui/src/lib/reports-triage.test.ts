@@ -116,6 +116,12 @@ describe("sortItems and groupItems", () => {
 		expect(keys(sortItems([...reports].reverse(), "newest", (r) => r.at))).toBe("abcd")
 	})
 
+	it("puts the most recently triaged first, then the never-triaged newest first", () => {
+		const triagedAt: Record<string, string> = { c: "2026-12-01T16:55:00.000Z", d: "2026-12-01T16:57:00.000Z" }
+		const sorted = sortItems(reports, "triaged", (r) => r.at, (r) => triagedAt[keys([r])])
+		expect(keys(sorted)).toBe("dcab")
+	})
+
 	it("puts the largest group first and keeps each group's order", () => {
 		const groups = groupItems(reports, { key: "route", title: "Route", valueOf: (r) => r.route })
 		expect(groups.map((g) => [g.label, keys(g.items)])).toEqual([
