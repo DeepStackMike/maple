@@ -125,9 +125,9 @@ const DEATH_FACETS: ReadonlyArray<FacetDef<DeathItem>> = [
 	{ key: "build", title: "Build", valueOf: (d) => d.version ?? "", label: shortBuild, searchable: true },
 	{
 		key: "seen",
-		title: "Time",
+		title: "Dated",
 		valueOf: (d) => d.source,
-		label: (value) => (value === "span" ? "When it died" : "When it was reported"),
+		label: (value) => (value === "span" ? "At death" : "At report"),
 	},
 ]
 
@@ -792,7 +792,7 @@ function FeedbackLine({ report, search }: { report: FeedbackItem; search: string
 		>
 			<span className="line-clamp-2 min-w-0 flex-1 text-sm lg:line-clamp-1">
 				{report.category ? (
-					<Badge pill size="xs" className="mr-1.5 align-middle">
+					<Badge variant="meta" pill size="xs" className="mr-1.5 align-middle">
 						{report.category}
 					</Badge>
 				) : null}
@@ -803,22 +803,24 @@ function FeedbackLine({ report, search }: { report: FeedbackItem; search: string
 				)}
 			</span>
 			<span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-				{report.screenshotUrl ? (
-					<span
-						className={cn(pill, SESSION_FLAG_STYLES.feedback)}
-						title="Has a screenshot you can open here"
-					>
-						Shot
-					</span>
-				) : null}
-				{report.replay ? (
-					<span
-						className={cn(pill, SESSION_FLAG_STYLES.replay)}
-						title={`Replay kept · ${report.replay}`}
-					>
-						Replay
-					</span>
-				) : null}
+				<span className="flex items-center gap-1 lg:w-24 lg:justify-end">
+					{report.screenshotUrl ? (
+						<span
+							className={cn(pill, SESSION_FLAG_STYLES.feedback)}
+							title="Has a screenshot you can open here"
+						>
+							Shot
+						</span>
+					) : null}
+					{report.replay ? (
+						<span
+							className={cn(pill, SESSION_FLAG_STYLES.replay)}
+							title={`Replay kept · ${report.replay}`}
+						>
+							Replay
+						</span>
+					) : null}
+				</span>
 				{report.route ? (
 					<span className="max-w-40 truncate font-mono lg:w-36" title={report.route}>
 						<Marked text={report.route} search={search} />

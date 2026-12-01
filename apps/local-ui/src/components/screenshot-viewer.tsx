@@ -111,8 +111,9 @@ export function ScreenshotViewer({
 			} else return
 			event.preventDefault()
 		}
-		window.addEventListener("keydown", onKey)
-		return () => window.removeEventListener("keydown", onKey)
+		// Captured: the dialog stops key events inside its popup from bubbling this far.
+		window.addEventListener("keydown", onKey, true)
+		return () => window.removeEventListener("keydown", onKey, true)
 	})
 
 	if (!shot) return null
@@ -143,7 +144,7 @@ export function ScreenshotViewer({
 								{index + 1} of {shots.length}
 							</span>
 							{shot.meta.map((part) => (
-								<span key={part} className="truncate">
+								<span key={part} className="truncate before:mr-2 before:content-['·']">
 									{part}
 								</span>
 							))}
@@ -261,22 +262,17 @@ export function ScreenshotViewer({
 						>
 							<PlusIcon />
 						</Button>
-						<Button
-							size="xs"
-							variant="ghost"
-							disabled={state !== "loaded" || zoom === "fit"}
-							onClick={() => setZoom("fit")}
-						>
-							Fit
-						</Button>
-						<Button
-							size="xs"
-							variant="ghost"
-							disabled={state !== "loaded" || zoom === 1}
-							onClick={() => setZoom(1)}
-						>
-							Actual size
-						</Button>
+						{/* Only the one that would change something: the readout already says "Fit". */}
+						{state === "loaded" && zoom !== "fit" ? (
+							<Button size="xs" variant="ghost" onClick={() => setZoom("fit")}>
+								Fit
+							</Button>
+						) : null}
+						{state === "loaded" && zoom !== 1 ? (
+							<Button size="xs" variant="ghost" onClick={() => setZoom(1)}>
+								Actual size
+							</Button>
+						) : null}
 					</div>
 					<span className="hidden items-center gap-1 text-muted-foreground lg:flex">
 						<Kbd>←</Kbd>
