@@ -72,6 +72,8 @@ export interface FeedbackReport {
 	readonly at: string
 	readonly sessionId: string
 	readonly seq: number
+	/** The report's own `id` attribute, when the app sends one: part of its triage key. */
+	readonly reportId: string
 	readonly text: string
 	readonly category: string
 	readonly route: string
@@ -166,6 +168,7 @@ export function useLocalReports(bounds: TimeBounds, project: ProjectScope, envir
 						at: row.at,
 						sessionId: row.sessionId,
 						seq: Number(row.seq),
+						reportId: attrs.id ?? "",
 						text: attrs.text ?? "",
 						category: attrs.category ?? "",
 						route: attrs.route ?? "",

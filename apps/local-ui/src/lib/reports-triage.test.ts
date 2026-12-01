@@ -6,13 +6,20 @@ import {
 	filterItems,
 	groupItems,
 	localDayOf,
+	matchesStatusFilter,
 	NO_VALUE,
+	selectionAfterLeaving,
 	selectionFromQuery,
 	sortItems,
+	STATUS_FILTERS,
+	statusFilterCounts,
+	statusFilterFromParam,
+	statusFilterParam,
 	stepSelection,
 	triageRows,
 	uniqueKeys,
 	type FacetDef,
+	type StatusFilter,
 	type TriageInput,
 } from "./reports-triage"
 
@@ -199,5 +206,31 @@ describe("helpers", () => {
 	it("reads the warehouse's UTC string as a local day", () => {
 		expect(localDayOf("2026-12-01 14:56:12.208000000")).toMatch(/^2026-1[12]-(30|01|02)$/)
 		expect(localDayOf("nonsense")).toBe("")
+	})
+})
+
+describe("status filter", () => {
+	const items = [{ status: "new" }, { status: "seen" }, { status: "done" }, { status: "done" }] as const
+
+	it("opens on what is not done, and keeps the default out of the URL", () => {
+		expect(statusFilterFromParam(null)).toBe("open")
+		expect(statusFilterFromParam("nonsense")).toBe("open")
+		expect(statusFilterFromParam("done")).toBe("done")
+		expect(statusFilterParam("open")).toBeNull()
+		expect(statusFilterParam("all")).toBe("all")
+	})
+
+	it("matches and counts each choice", () => {
+		const shown = (filter: StatusFilter) =>
+			items.filter((item) => matchesStatusFilter(item.status, filter)).length
+		expect(STATUS_FILTERS.map(shown)).toEqual([2, 1, 1, 2, 4])
+		expect(statusFilterCounts(items)).toEqual({ open: 2, new: 1, seen: 1, done: 2, all: 4 })
+	})
+
+	it("moves the selection on when its item leaves the list", () => {
+		expect(selectionAfterLeaving(["a", "b", "c"], "b")).toBe("c")
+		expect(selectionAfterLeaving(["a", "b", "c"], "c")).toBe("b")
+		expect(selectionAfterLeaving(["a"], "a")).toBeNull()
+		expect(selectionAfterLeaving(["a"], "z")).toBeNull()
 	})
 })

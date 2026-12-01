@@ -6,6 +6,7 @@
 import { Option } from "effect"
 import { trySync } from "@maple/ui/lib/try-sync"
 import { decodeSegment } from "./router"
+import type { TriageStatus } from "./triage-keys"
 
 export const REPORT_TABS = ["feedback", "deaths"] as const
 export type ReportsTab = (typeof REPORT_TABS)[number]
@@ -244,4 +245,44 @@ export function hostOf(url: string): string {
 		trySync(() => new URL(url).host),
 		() => "its site",
 	)
+}
+
+// ---------------------------------------------------------------------------
+// Triage status: new, seen, done (kept by the sidecar, see `triage-keys.ts`)
+// ---------------------------------------------------------------------------
+
+/** What the Status select offers. `open` is what is left to do: new or seen. */
+export const STATUS_FILTERS = ["open", "new", "seen", "done", "all"] as const
+export type StatusFilter = (typeof STATUS_FILTERS)[number]
+
+/** The `status` hash param. Absent is `open`: the page opens on what is not done. */
+export const statusFilterFromParam = (param: string | null | undefined): StatusFilter =>
+	STATUS_FILTERS.find((filter) => filter === param) ?? "open"
+
+/** The param for a choice, or `null` for the default so a plain link stays plain. */
+export const statusFilterParam = (filter: StatusFilter): string | null => (filter === "open" ? null : filter)
+
+export const matchesStatusFilter = (status: TriageStatus, filter: StatusFilter): boolean =>
+	filter === "all" || (filter === "open" ? status !== "done" : status === filter)
+
+/** How many items each Status choice would show. */
+export function statusFilterCounts(
+	items: ReadonlyArray<{ readonly status: TriageStatus }>,
+): Record<StatusFilter, number> {
+	const counts = { open: 0, new: 0, seen: 0, done: 0, all: items.length }
+	for (const item of items) {
+		counts[item.status] += 1
+		if (item.status !== "done") counts.open += 1
+	}
+	return counts
+}
+
+/**
+ * Where the selection goes when the selected item leaves the list (marked done
+ * under "not done"): the next one down, else the one above, else nowhere.
+ */
+export function selectionAfterLeaving(keys: ReadonlyArray<string>, leaving: string): string | null {
+	const at = keys.indexOf(leaving)
+	if (at === -1) return null
+	return keys[at + 1] ?? keys[at - 1] ?? null
 }

@@ -4,7 +4,11 @@
 // Two tabs, each a compact list with an expandable detail: search, a sidebar of
 // filters with counts, grouping, sorting, and j/k, Enter and Esc. All of it is in
 // the URL and all of it runs over the rows the page loaded, so a filter never
-// costs a query and nothing is written anywhere.
+// costs a query.
+//
+// One thing is written: an item's triage state (new, seen, done, a note). It is
+// not telemetry and never goes to Maple; `use-report-triage.ts` reads and sets
+// it through the dashboard's own server, and the sidecar keeps it.
 //
 // The sessions in scope are the ones the Sessions list shows for the same header
 // project, environment, time range and internal-traffic choice: started in the
@@ -17,6 +21,7 @@ import { Button } from "@maple/ui/components/ui/button"
 import { Kbd } from "@maple/ui/components/ui/kbd"
 import { ListFooter } from "@maple/ui/components/ui/list-footer"
 import { NativeSelect, NativeSelectOption } from "@maple/ui/components/ui/native-select"
+import { Textarea } from "@maple/ui/components/ui/textarea"
 import { FilterSection, SearchableFilterSection } from "@maple/ui/components/filters/filter-section"
 import {
 	FilterSidebarBody,
@@ -30,6 +35,7 @@ import { useEnvironment } from "../hooks/use-environment"
 import { useInternalTraffic } from "../hooks/use-internal-traffic"
 import { useNamespaceServices } from "../hooks/use-namespace-services"
 import { useRange } from "../hooks/use-range"
+import { useReportTriage, type ReportTriage, type TriageState } from "../hooks/use-report-triage"
 import {
 	REPORT_ROW_LIMIT,
 	useLocalReports,
@@ -57,17 +63,24 @@ import {
 	filterItems,
 	groupItems,
 	localDayOf,
+	matchesStatusFilter,
 	NO_VALUE,
 	searchTerms,
+	selectionAfterLeaving,
 	selectionFromQuery,
 	sortFromParam,
 	sortItems,
+	STATUS_FILTERS,
+	statusFilterCounts,
+	statusFilterFromParam,
+	statusFilterParam,
 	stepSelection,
 	triageRows,
 	uniqueKeys,
 	type FacetDef,
 	type GroupDef,
 	type ReportsTab,
+	type StatusFilter,
 } from "../lib/reports-triage"
 import { hrefFor, useQueryParams, type ParamUpdates } from "../lib/router"
 import { SESSION_FLAG_STYLES, screenshotLoadsInline } from "../lib/session-flags"
@@ -80,6 +93,7 @@ const hostOf = (url: string): string => {
 	}
 }
 import { formatLocalDateTime, formatRelativeTime, formatUtcTitle, WIDEST_RANGE } from "../lib/time"
+import { deathTriageKey, feedbackTriageKey, TRIAGE_NOTE_MAX, type TriageStatus } from "../lib/triage-keys"
 
 const KIND_LABELS = new Map([
 	["crash", "Native crash"],
@@ -94,8 +108,17 @@ const shortBuild = (build: string): string => (/^[0-9a-f]{12,}$/i.test(build) ? 
 const appOf = (service: string | undefined, environment: string | undefined): string =>
 	service ? `${service}${environment ? `@${environment}` : ""}` : ""
 
-type FeedbackItem = FeedbackReport & { readonly key: string }
-type DeathItem = DeathReport & { readonly key: string }
+/** What the list adds to a loaded row: its place in the list, and its triage. */
+interface Triaged {
+	/** Unique in the list: the `sel` param. */
+	readonly key: string
+	/** What its triage state is stored under (`lib/triage-keys.ts`). */
+	readonly triageKey: string
+	readonly status: TriageStatus
+	readonly triage: TriageState | undefined
+}
+type FeedbackItem = FeedbackReport & Triaged
+type DeathItem = DeathReport & Triaged
 
 const shotStateOf = (report: FeedbackReport): string =>
 	report.screenshotUrl ? "link" : report.screenshot === "yes" ? "attached" : "none"
@@ -203,11 +226,30 @@ export function ReportsView() {
 	const feedback = data?.feedback ?? []
 	const deaths = data?.deaths ?? []
 	const feedbackKeys = uniqueKeys(feedback.map((r) => `${r.sessionId}:${r.seq}`))
-	const feedbackItems: Array<FeedbackItem> = feedback.map((r, i) => ({ ...r, key: feedbackKeys[i]! }))
 	const deathKeys = uniqueKeys(
 		deaths.map((d) => `${d.at.replace(" ", "T")}:${d.kind}:${d.sessionId ?? ""}`),
 	)
-	const deathItems: Array<DeathItem> = deaths.map((d, i) => ({ ...d, key: deathKeys[i]! }))
+	const feedbackTriageKeys = feedback.map((r) =>
+		feedbackTriageKey({ sessionId: r.sessionId, seq: r.seq, id: r.reportId }),
+	)
+	const deathTriageKeys = deaths.map(deathTriageKey)
+	// One lookup for both tabs, so their counts and a switch between them cost nothing more.
+	const triage = useReportTriage([...feedbackTriageKeys, ...deathTriageKeys])
+	const triaged = (key: string, triageKey: string): Triaged => {
+		const state = triage.stateOf(triageKey)
+		return { key, triageKey, status: state?.status ?? "new", triage: state }
+	}
+	const feedbackItems: Array<FeedbackItem> = feedback.map((r, i) => ({
+		...r,
+		...triaged(feedbackKeys[i]!, feedbackTriageKeys[i]!),
+	}))
+	const deathItems: Array<DeathItem> = deaths.map((d, i) => ({
+		...d,
+		...triaged(deathKeys[i]!, deathTriageKeys[i]!),
+	}))
+	const statusFilter = statusFilterFromParam(query.get("status"))
+	const tabCount = (items: ReadonlyArray<Triaged>) =>
+		items.filter((item) => matchesStatusFilter(item.status, statusFilter)).length
 
 	const toolbarRight = (
 		<ToolbarStats className="ml-auto shrink-0">
@@ -220,8 +262,8 @@ export function ReportsView() {
 		<div className="flex items-center gap-1" role="tablist" aria-label="Reports">
 			{(
 				[
-					["feedback", "Feedback", feedback.length],
-					["deaths", "Crashes and kills", deaths.length],
+					["feedback", "Feedback", tabCount(feedbackItems)],
+					["deaths", "Crashes and kills", tabCount(deathItems)],
 				] as const
 			).map(([name, label, count]) => (
 				<button
@@ -245,7 +287,7 @@ export function ReportsView() {
 	)
 	const blocked = scope.error ? (
 		<ErrorState label="the project's services" error={scope.error} />
-	) : reports.isPending ? (
+	) : reports.isPending || triage.loading ? (
 		<ListSkeleton variant="card" rows={6} />
 	) : failedWithoutData(reports) ? (
 		<ErrorState label="reports" error={reports.error} onRetry={() => reports.refetch()} />
@@ -283,6 +325,7 @@ export function ReportsView() {
 		toolbarRight,
 		tabs,
 		blocked,
+		triage,
 		stale: reports.isPlaceholderData,
 		truncated: data?.truncated ?? false,
 	}
@@ -407,12 +450,13 @@ const isTyping = (target: EventTarget | null): boolean =>
 	target instanceof HTMLElement &&
 	(target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
 
-function TriagePanel<T extends { readonly key: string; readonly at: string }>({
+function TriagePanel<T extends Triaged & { readonly at: string }>({
 	query,
 	setParams,
 	toolbarRight,
 	tabs,
 	blocked,
+	triage,
 	stale,
 	truncated,
 	items,
@@ -436,6 +480,7 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 	tabs: ReactNode
 	/** A loading or error state that stands in for the list. */
 	blocked: ReactNode
+	triage: ReportTriage
 	stale: boolean
 	truncated: boolean
 	items: ReadonlyArray<T>
@@ -460,11 +505,15 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 	const search = query.get("q") ?? ""
 	const selection = selectionFromQuery(facets, query)
 	const input = { facets, selection, search, textOf }
-	const counts = facetCounts(items, input)
+	const statusFilter = statusFilterFromParam(query.get("status"))
+	const inStatus = items.filter((item) => matchesStatusFilter(item.status, statusFilter))
+	// A filter's counts are of the status in view; the status counts are under the filters.
+	const counts = facetCounts(inStatus, input)
+	const statusCounts = statusFilterCounts(filterItems(items, input))
 	const sort = sortFromParam(query.get("sort"))
 	const group = groups.find((candidate) => candidate.key === query.get("group"))
 	const grouped = groupItems(
-		sortItems(filterItems(items, input), sort, (item) => item.at),
+		sortItems(filterItems(inStatus, input), sort, (item) => item.at),
 		group,
 	)
 	const ordered = grouped.flatMap((bucket) => bucket.items)
@@ -477,7 +526,7 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 
 	// Rendered a page at a time. A change of filters starts over; a selection past
 	// the end (j held down, a shared link) pulls the pages it needs.
-	const filterSignature = `${search}\u0000${JSON.stringify(selection)}\u0000${sort}\u0000${group?.key ?? ""}`
+	const filterSignature = `${search}\u0000${JSON.stringify(selection)}\u0000${sort}\u0000${group?.key ?? ""}\u0000${statusFilter}`
 	const [paging, setPaging] = useState({ signature: filterSignature, limit: PAGE })
 	if (paging.signature !== filterSignature) setPaging({ signature: filterSignature, limit: PAGE })
 	const selectedAt = selected === null ? -1 : navKeys.indexOf(selected)
@@ -490,6 +539,54 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 
 	const listRef = useRef<HTMLDivElement>(null)
 	const searchRef = useRef<HTMLDivElement>(null)
+
+	// What the last change did, with its undo; or why it did not happen.
+	const [notice, setNotice] = useState<Notice | null>(null)
+	const save = (triageKey: string, change: TriageUpdate, undo?: TriageUpdate) =>
+		triage.set(triageKey, change).then(
+			() => {
+				setNotice(
+					change.status === undefined
+						? { tone: "ok", text: change.note === "" ? "Note cleared" : "Note saved" }
+						: {
+								tone: "ok",
+								text: STATUS_DONE_TEXT[change.status],
+								undo: undo ? { triageKey, change: undo } : undefined,
+							},
+				)
+				return true
+			},
+			(error: unknown) => {
+				setNotice({
+					tone: "error",
+					text: `Not saved, and put back as it was: ${error instanceof Error ? error.message : String(error)}`,
+				})
+				return false
+			},
+		)
+	/** Change an item, and move on from it when the change takes it out of the list. */
+	const act = (item: T, change: TriageUpdate): Promise<boolean> => {
+		if (triage.unavailable !== null) {
+			setNotice({ tone: "error", text: `Triage is unavailable: ${triage.unavailable}` })
+			return Promise.resolve(false)
+		}
+		if (change.status === item.status && change.note === undefined) return Promise.resolve(true)
+		if (
+			change.status !== undefined &&
+			item.key === selected &&
+			!matchesStatusFilter(change.status, statusFilter)
+		) {
+			const next = selectionAfterLeaving(navKeys, item.key)
+			setParams(next === null ? { sel: null, open: null } : { sel: next })
+		}
+		return save(item.triageKey, change, change.status === undefined ? undefined : { status: item.status })
+	}
+	// `n` opens the detail first, so the note box may not exist until the next render.
+	const [noteFocus, setNoteFocus] = useState(0)
+	useEffect(() => {
+		if (noteFocus === 0) return
+		listRef.current?.querySelector<HTMLTextAreaElement>('[data-testid="triage-note"]')?.focus()
+	}, [noteFocus])
 	useEffect(() => {
 		if (selected === null) return
 		listRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" })
@@ -536,6 +633,16 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 					window.location.hash = href
 					break
 				}
+				case "e":
+				case "u":
+					if (!current) return
+					void act(current, { status: event.key === "e" ? "done" : "new" })
+					break
+				case "n":
+					if (!current) return
+					if (!open) setParams({ open: "1" })
+					setNoteFocus((count) => count + 1)
+					break
 				default:
 					if (!current || !onShortcut?.(event.key, current)) return
 			}
@@ -597,11 +704,26 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 					{ordered.length === items.length
 						? `${items.length.toLocaleString()} ${noun}`
 						: `${ordered.length.toLocaleString()} of ${items.length.toLocaleString()} ${noun}`}
+				{statusFilter === "open" && statusCounts.done > 0 ? (
+					<>
+						{" · "}
+						{statusCounts.done.toLocaleString()} done hidden{" "}
+						<button
+							type="button"
+							className="text-primary hover:underline"
+							data-testid="show-done"
+							onClick={() => setParams({ status: "all" })}
+						>
+							Show
+						</button>
+					</>
+				) : null}
 				</span>
 				<span className="ml-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 					<span className="hidden items-center gap-1 2xl:flex" aria-hidden="true">
 						<Kbd>j</Kbd>
-						<Kbd>k</Kbd> move <Kbd>Enter</Kbd> open <Kbd>r</Kbd> replay
+						<Kbd>k</Kbd> move <Kbd>Enter</Kbd> open <Kbd>e</Kbd> done <Kbd>u</Kbd> reopen{" "}
+<Kbd>n</Kbd> note <Kbd>r</Kbd> replay
 						{onShortcut ? (
 							<>
 								{" "}
@@ -610,6 +732,28 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 						) : null}{" "}
 						<Kbd>/</Kbd> search
 					</span>
+					<label className="flex items-center gap-1.5">
+						Status
+						<NativeSelect
+							size="sm"
+							aria-label="Status"
+							data-testid="status-filter"
+							value={statusFilter}
+							onChange={(event) =>
+								setParams({
+									status: statusFilterParam(statusFilterFromParam(event.target.value)),
+									sel: null,
+									open: null,
+								})
+							}
+						>
+							{STATUS_FILTERS.map((filter) => (
+								<NativeSelectOption key={filter} value={filter}>
+									{STATUS_FILTER_LABELS[filter]} ({statusCounts[filter].toLocaleString()})
+								</NativeSelectOption>
+							))}
+						</NativeSelect>
+					</label>
 					<label className="flex items-center gap-1.5">
 						Group
 						<NativeSelect
@@ -647,6 +791,47 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 			</div>
 			{blocked ?? (
 				<div ref={listRef} className={cn(stale && "opacity-60 transition-opacity")}>
+					{triage.unavailable !== null ? (
+						<p
+							className="border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
+							role="status"
+							data-testid="triage-unavailable"
+						>
+							Seen, done and notes are unavailable here, so everything reads as new:{" "}
+							{triage.unavailable}
+						</p>
+					) : null}
+					{notice ? (
+						<p
+							className={cn(
+								"flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-xs",
+								notice.tone === "error"
+									? "bg-severity-error/10 text-severity-error"
+									: "bg-muted/40 text-muted-foreground",
+							)}
+							role={notice.tone === "error" ? "alert" : "status"}
+							data-testid="triage-notice"
+							data-tone={notice.tone}
+						>
+							{notice.text}
+							{notice.undo ? (
+								<button
+									type="button"
+									className="font-medium text-primary hover:underline"
+									data-testid="triage-undo"
+									onClick={() => {
+										const undo = notice.undo
+										if (undo) void save(undo.triageKey, undo.change)
+									}}
+								>
+									Undo
+								</button>
+							) : null}
+							<button type="button" className="ml-auto hover:underline" onClick={() => setNotice(null)}>
+								Dismiss
+							</button>
+						</p>
+					) : null}
 					{truncated ? (
 						<p
 							className="border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
@@ -663,13 +848,31 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 						<div className="m-4 rounded-xl border border-dashed p-6 text-sm text-muted-foreground">
 							{empty}
 						</div>
+					) : ordered.length === 0 && statusFilter === "open" && statusCounts.done > 0 && statusCounts.open === 0 ? (
+						<div
+							className="m-4 rounded-xl border border-dashed p-6 text-sm text-muted-foreground"
+							data-testid="all-done"
+						>
+							Nothing left to do: all {statusCounts.done.toLocaleString()} {noun}
+							{activeFilterCount > 0 || search !== "" ? " matching these filters" : ""} are done.{" "}
+							<button
+								type="button"
+								className="text-primary hover:underline"
+								onClick={() => setParams({ status: "all" })}
+							>
+								Show them
+							</button>
+						</div>
 					) : ordered.length === 0 ? (
 						<div className="m-4 rounded-xl border border-dashed p-6 text-sm text-muted-foreground">
 							Nothing matches these filters.{" "}
 							<button
 								type="button"
 								className="text-primary hover:underline"
-								onClick={clearFilters}
+								onClick={() => {
+									clearFilters()
+									setParams({ status: "all" })
+								}}
 							>
 								Clear filters
 							</button>
@@ -722,15 +925,31 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 														: { sel: row.item.key, open: "1" },
 												)
 											}
-											className="block w-full px-4 py-2 text-left hover:bg-accent/40"
+											data-status={row.item.status}
+											className="flex w-full items-start gap-2 px-4 py-2 text-left hover:bg-accent/40 lg:items-center"
 										>
-											{renderRow(row.item, search)}
+											<StatusPill status={row.item.status} className="mt-0.5 w-11 lg:mt-0" />
+											<span
+												className={cn(
+													"min-w-0 flex-1",
+													row.item.status === "done" && "opacity-60",
+												)}
+											>
+												{renderRow(row.item, search)}
+											</span>
 										</button>
 										{row.item.key === selected && open ? (
 											<div
 												className="border-t bg-background px-4 py-3"
 												data-testid="row-detail"
 											>
+												<TriageBar
+													key={row.item.triageKey}
+													item={row.item}
+													disabled={triage.unavailable !== null}
+													saving={triage.saving.has(row.item.triageKey)}
+													onChange={(change) => act(row.item, change)}
+												/>
 												{renderDetail(row.item, tools)}
 											</div>
 										) : null}
@@ -753,6 +972,185 @@ function TriagePanel<T extends { readonly key: string; readonly at: string }>({
 			)}
 			{renderOverlay?.(ordered)}
 		</PageShell>
+	)
+}
+
+// ---------------------------------------------------------------------------
+// Triage: the status pill, and the bar that changes it
+// ---------------------------------------------------------------------------
+
+type TriageUpdate = { readonly status?: TriageStatus; readonly note?: string }
+
+interface Notice {
+	readonly tone: "ok" | "error"
+	readonly text: string
+	readonly undo?: { readonly triageKey: string; readonly change: TriageUpdate } | undefined
+}
+
+const STATUS_LABELS = { new: "New", seen: "Seen", done: "Done" } satisfies Record<TriageStatus, string>
+const STATUS_DONE_TEXT = {
+	new: "Reopened",
+	seen: "Marked seen",
+	done: "Marked done",
+} satisfies Record<TriageStatus, string>
+const STATUS_STYLES = {
+	new: "bg-primary/15 text-primary",
+	seen: "bg-muted text-muted-foreground",
+	done: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+} satisfies Record<TriageStatus, string>
+const STATUS_FILTER_LABELS = {
+	open: "Not done",
+	new: "New",
+	seen: "Seen",
+	done: "Done",
+	all: "All",
+} satisfies Record<StatusFilter, string>
+
+function StatusPill({ status, className }: { status: TriageStatus; className?: string }) {
+	return (
+		<span
+			className={cn(
+				"inline-flex shrink-0 items-center justify-center rounded-full px-1.5 py-px text-[10px] font-medium",
+				STATUS_STYLES[status],
+				className,
+			)}
+			data-testid="status-pill"
+		>
+			{STATUS_LABELS[status]}
+		</span>
+	)
+}
+
+/** ISO from the sidecar, read like every other time on the page. */
+const sinceIso = (iso: string): string => formatRelativeTime(iso.replace("T", " ").replace("Z", ""))
+
+/**
+ * An open item's triage: where it stands, who said so, the buttons that change
+ * it and its note. Opening an item changes nothing; seen is said, not inferred.
+ */
+function TriageBar({
+	item,
+	disabled,
+	saving,
+	onChange,
+}: {
+	item: Triaged
+	disabled: boolean
+	saving: boolean
+	onChange: (change: TriageUpdate) => Promise<boolean>
+}) {
+	const saved = item.triage?.note ?? ""
+	// Null while the box shows the saved note; a string once someone has typed.
+	const [draft, setDraft] = useState<string | null>(null)
+	const note = draft ?? saved
+	const dirty = draft !== null && draft.trim() !== saved
+	const saveNote = () => {
+		if (!dirty) return
+		void onChange({ note: note.trim() }).then((ok) => {
+			if (ok) setDraft(null)
+		})
+	}
+	const history = item.triage?.history ?? []
+	return (
+		<div className="mb-3 rounded-lg border bg-muted/30 p-3 text-xs" data-testid="triage-bar">
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+				<StatusPill status={item.status} />
+				<span className="min-w-0 text-muted-foreground" data-testid="triage-by">
+					{item.triage ? (
+						<>
+							by <span className="break-all text-foreground">{item.triage.updatedBy}</span>,{" "}
+							<span title={item.triage.updatedAt}>{sinceIso(item.triage.updatedAt)}</span>
+						</>
+					) : (
+						"Nobody has triaged this yet"
+					)}
+				</span>
+				<span className="ml-auto flex flex-wrap items-center gap-2">
+					{item.status === "new" ? (
+						<Button
+							size="xs"
+							variant="outline"
+							disabled={disabled}
+							data-testid="triage-seen"
+							onClick={() => void onChange({ status: "seen" })}
+						>
+							Seen
+						</Button>
+					) : null}
+					{item.status !== "done" ? (
+						<Button
+							size="xs"
+							disabled={disabled}
+							data-testid="triage-done"
+							onClick={() => void onChange({ status: "done" })}
+						>
+							Done
+						</Button>
+					) : null}
+					{item.status !== "new" ? (
+						<Button
+							size="xs"
+							variant="outline"
+							disabled={disabled}
+							data-testid="triage-reopen"
+							onClick={() => void onChange({ status: "new" })}
+						>
+							Reopen
+						</Button>
+					) : null}
+				</span>
+			</div>
+			<div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+				<Textarea
+					size="sm"
+					aria-label="Note"
+					placeholder="Note: what was done, an issue or a commit"
+					data-testid="triage-note"
+					rows={2}
+					maxLength={TRIAGE_NOTE_MAX}
+					disabled={disabled}
+					value={note}
+					onChange={(event) => setDraft(event.target.value)}
+					onKeyDown={(event) => {
+						if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+							event.preventDefault()
+							saveNote()
+						}
+					}}
+				/>
+				<span className="flex shrink-0 items-center gap-2">
+					{dirty ? (
+						<span className="tabular-nums text-muted-foreground">
+							{note.length.toLocaleString()}/{TRIAGE_NOTE_MAX.toLocaleString()}
+						</span>
+					) : null}
+					<Button
+						size="xs"
+						variant="outline"
+						disabled={disabled || !dirty || saving}
+						data-testid="triage-note-save"
+						onClick={saveNote}
+					>
+						Save note
+					</Button>
+				</span>
+			</div>
+			{history.length > 1 ? (
+				<details className="mt-2 text-muted-foreground" data-testid="triage-history">
+					<summary className="cursor-pointer select-none">History ({history.length} changes)</summary>
+					<ul className="mt-1 space-y-0.5">
+						{history.map((change) => (
+							<li key={`${change.at}:${change.by}`}>
+								{STATUS_LABELS[change.status]}
+								{change.note ? ", note changed" : ""} by{" "}
+								<span className="break-all">{change.by}</span>,{" "}
+								<span title={change.at}>{sinceIso(change.at)}</span>
+							</li>
+						))}
+					</ul>
+				</details>
+			) : null}
+		</div>
 	)
 }
 
