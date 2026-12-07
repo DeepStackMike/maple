@@ -22,6 +22,7 @@
 		"./ch/schema": "./src/ch/schema.ts",
 		"./ch/format": "./src/ch/queries/format.ts",
 		"./ch/query-helpers": "./src/ch/queries/query-helpers.ts",
+		"./ch/harbr-ai": "./src/ch/queries/harbr-ai.ts",
 		"./ch/harbr-service-tabs": "./src/ch/queries/harbr-service-tabs.ts"
 	},
 	"scripts": {

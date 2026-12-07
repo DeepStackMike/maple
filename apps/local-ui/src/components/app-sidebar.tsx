@@ -15,6 +15,7 @@ import {
 	PlayRotateClockwiseIcon,
 	PulseIcon,
 	ServerIcon,
+	SparkleIcon,
 	SquareActivityChartIcon,
 	type IconProps,
 } from "@maple/ui/components/icons"
@@ -52,6 +53,7 @@ export type Section =
 	| "reports"
 	| "analytics"
 	| "query"
+	| "ai"
 
 interface NavItem {
 	readonly section: Section
@@ -85,6 +87,8 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: ReadonlyArray<NavItem> }
 			{ section: "metrics", label: "Metrics", icon: ChartLineIcon },
 			{ section: "sessions", label: "Sessions", icon: PlayRotateClockwiseIcon },
 			{ section: "analytics", label: "Analytics", icon: SquareActivityChartIcon },
+			// Harbr: LLM calls, tool calls and agent sessions (views/ai-view.tsx).
+			{ section: "ai", label: "AI", icon: SparkleIcon },
 			{ section: "query", label: "Query", icon: LayersIcon },
 		],
 	},

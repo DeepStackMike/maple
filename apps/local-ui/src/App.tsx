@@ -17,6 +17,7 @@ import { SessionDetailView } from "./views/session-detail-view"
 import { ReportsView } from "./views/reports-view"
 import { AnalyticsView } from "./views/analytics-view"
 import { QueryView } from "./views/query-view"
+import { AiView } from "./views/ai-view"
 import { canGoBackInApp, decodeSegment, goBack, useLocation } from "./lib/router"
 import { AppErrorBoundary } from "./components/app-error-boundary"
 import { AppSidebar, type Section } from "./components/app-sidebar"
@@ -46,6 +47,7 @@ type Route =
 	| { name: "reports" }
 	| { name: "analytics" }
 	| { name: "query" }
+	| { name: "ai" }
 
 export function parseRoute(path: string): Route {
 	const detail = (prefix: string) => {
@@ -70,6 +72,8 @@ export function parseRoute(path: string): Route {
 	if (path.startsWith("/reports")) return { name: "reports" }
 	if (path.startsWith("/analytics")) return { name: "analytics" }
 	if (path.startsWith("/query")) return { name: "query" }
+	// Harbr: LLM calls, tool calls and agent sessions (views/ai-view.tsx).
+	if (path === "/ai" || path.startsWith("/ai/")) return { name: "ai" }
 	// `/` and `/home` both land here, and so does anything unrecognized: an
 	// overview is a better answer to a stale bookmark than an empty trace list.
 	return { name: "home" }
@@ -86,6 +90,7 @@ function activeSection(route: Route): Section {
 	if (route.name === "reports") return "reports"
 	if (route.name === "analytics") return "analytics"
 	if (route.name === "query") return "query"
+	if (route.name === "ai") return "ai"
 	return "home"
 }
 
@@ -200,6 +205,8 @@ export function App() {
 										<AnalyticsView />
 									) : route.name === "query" ? (
 										<QueryView />
+									) : route.name === "ai" ? (
+										<AiView />
 									) : route.name === "traces" ? (
 										<TraceListView />
 									) : (
