@@ -57,24 +57,22 @@ function tabsScope(ctx: ServiceTabsContext, hideHealthChecks?: boolean): Service
 		environment: ctx.environment,
 		startTime: ctx.bounds.startTime,
 		endTime: ctx.bounds.endTime,
-		excludeNamePatterns: hideHealthChecks === undefined ? undefined : healthCheckPatterns(hideHealthChecks),
+		excludeNamePatterns:
+			hideHealthChecks === undefined ? undefined : healthCheckPatterns(hideHealthChecks),
 	}
 }
 
 const keyOf = (ctx: ServiceTabsContext) =>
 	[ctx.serviceName, ctx.environment ?? null, projectKey(ctx.project)] as const
 
-/** The endpoints table and the KPI strip. */
-export function useServiceApi(ctx: ServiceTabsContext, hideHealthChecks: boolean) {
+/**
+ * The endpoints table and the KPI strip. `windowSeconds` (the range picked,
+ * unpadded) travels with the rows, so a rate shown over the previous range's
+ * placeholder rows still divides by that range.
+ */
+export function useServiceApi(ctx: ServiceTabsContext, hideHealthChecks: boolean, windowSeconds: number) {
 	return useQuery({
-		...windowed([
-			"local",
-			"service-tabs",
-			"api",
-			...keyOf(ctx),
-			hideHealthChecks,
-			boundsKey(ctx.bounds),
-		]),
+		...windowed(["local", "service-tabs", "api", ...keyOf(ctx), hideHealthChecks, boundsKey(ctx.bounds)]),
 		placeholderData: scopedPlaceholder(ctx.project),
 		queryFn: inProject(ctx)
 			? async ({ signal }) => {
@@ -84,7 +82,7 @@ export function useServiceApi(ctx: ServiceTabsContext, hideHealthChecks: boolean
 						runServiceTabsQuery(serviceEndpointStatusClassesQuery(scope), signal),
 						runServiceTabsQuery(serviceApiTotalsQuery(scope), signal),
 					])
-					return { ...toApiEndpoints(rows, classes), totals: totals[0] ?? null }
+					return { ...toApiEndpoints(rows, classes), totals: totals[0] ?? null, windowSeconds }
 				}
 			: skipToken,
 	})
@@ -143,13 +141,16 @@ export function useServiceDbQuerySpans(ctx: ServiceTabsContext, dbQuery: DbQuery
 			"service-tabs",
 			"db-spans",
 			...keyOf(ctx),
-			dbQuery ? [dbQuery.dbSystem, dbQuery.dbNamespace, dbQuery.queryKey] : null,
+			dbQuery
+				? [dbQuery.dbSystem, dbQuery.dbNamespace, dbQuery.queryKey, dbQuery.lastSeenHourMs ?? null]
+				: null,
 			boundsKey(ctx.bounds),
 		]),
 		placeholderData: undefined,
 		queryFn:
 			dbQuery !== undefined && inProject(ctx)
-				? ({ signal }) => runServiceTabsQuery(serviceDbQuerySpansQuery(tabsScope(ctx), dbQuery), signal)
+				? ({ signal }) =>
+						runServiceTabsQuery(serviceDbQuerySpansQuery(tabsScope(ctx), dbQuery), signal)
 				: skipToken,
 	})
 }

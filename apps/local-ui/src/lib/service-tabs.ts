@@ -69,7 +69,11 @@ export function sortParam<K extends string>(spec: SortSpec<K>, columns: SortColu
 }
 
 /** A header click: the same column flips, a new one starts in its natural direction. */
-export function nextSort<K extends string>(current: SortSpec<K>, key: K, columns: SortColumns<K>): SortSpec<K> {
+export function nextSort<K extends string>(
+	current: SortSpec<K>,
+	key: K,
+	columns: SortColumns<K>,
+): SortSpec<K> {
 	if (current.key !== key) return { key, dir: columns.natural[key] }
 	return { key, dir: current.dir === "asc" ? "desc" : "asc" }
 }
@@ -86,9 +90,7 @@ export function sortRows<T, K extends string>(
 		const va = value(a, spec.key)
 		const vb = value(b, spec.key)
 		const primary =
-			typeof va === "string" || typeof vb === "string"
-				? String(va).localeCompare(String(vb))
-				: va - vb
+			typeof va === "string" || typeof vb === "string" ? String(va).localeCompare(String(vb)) : va - vb
 		return primary !== 0 ? primary * sign : name(a).localeCompare(name(b))
 	})
 }
@@ -126,8 +128,29 @@ export interface ApiEndpoint {
 	readonly p95Ms: number
 	readonly bodyCount: number
 	readonly bodyBytes: number
-	/** From the hour-grain detail table; `null` when it holds no status for the endpoint. */
+	/** 2xx/3xx/4xx/5xx from the hour-grain detail table; `null` when it holds no status for the endpoint. */
 	readonly mix: StatusMix | null
+	/** 4xx and 5xx shares from the exact-window rollups; `null` when no response carried a status. */
+	readonly errorShares: ErrorShares | null
+}
+
+/** The 4xx and 5xx shares of the responses that carried a status. */
+export interface ErrorShares {
+	readonly s4xx: number
+	readonly s5xx: number
+}
+
+/** From the exact-window counters every endpoint row and the totals carry. */
+export function errorShares(counts: {
+	readonly httpStatusCount: number
+	readonly http4xxCount: number
+	readonly http5xxCount: number
+}): ErrorShares | null {
+	if (counts.httpStatusCount <= 0) return null
+	return {
+		s4xx: counts.http4xxCount / counts.httpStatusCount,
+		s5xx: counts.http5xxCount / counts.httpStatusCount,
+	}
 }
 
 export interface ApiEndpoints {
@@ -170,8 +193,10 @@ export function toApiEndpoints(
 			bodyCount: row.requestBodyCount,
 			bodyBytes: row.requestBodyBytes,
 			mix: cls && cls.total > 0 ? cls : null,
+			errorShares: errorShares(row),
 		}
-		if (row.httpStatusCount > 0 || endpoint.mix !== null) served.push(endpoint)
+		// The same test as the totals' HAVING, so the table and the KPI strip agree.
+		if (row.httpStatusCount > 0) served.push(endpoint)
 		else unserved.push(endpoint)
 	}
 	return { served, unserved }
@@ -221,7 +246,6 @@ export const API_SORT: SortColumns<ApiSortKey> = {
 }
 
 export function apiSortValue(endpoint: ApiEndpoint, key: ApiSortKey): number | string {
-	const shares = mixShares(endpoint.mix)
 	switch (key) {
 		case "endpoint":
 			return `${endpoint.route} ${endpoint.method}`
@@ -230,9 +254,9 @@ export function apiSortValue(endpoint: ApiEndpoint, key: ApiSortKey): number | s
 		case "errorRate":
 			return endpoint.errorRate
 		case "s4xx":
-			return shares?.s4xx ?? -1
+			return endpoint.errorShares?.s4xx ?? -1
 		case "s5xx":
-			return shares?.s5xx ?? -1
+			return endpoint.errorShares?.s5xx ?? -1
 		case "p50":
 			return endpoint.p50Ms
 		case "p95":
@@ -278,7 +302,7 @@ export function dbSortValue(row: ServiceDbQueryRow, key: DbSortKey): number | st
 		case "calls":
 			return row.estimatedCallCount
 		case "errors":
-			return row.errorCount
+			return row.estimatedErrorCount
 		case "avg":
 			return row.avgDurationMs
 		case "p95":
@@ -307,7 +331,7 @@ export function hostSortValue(row: ServiceExternalEdgeRow, key: HostSortKey): nu
 		case "host":
 			return row.targetName
 		case "calls":
-			return row.callCount
+			return row.estimatedCallCount
 		case "errors":
 			return row.errorCount
 		case "errorRate":
@@ -318,3 +342,10 @@ export function hostSortValue(row: ServiceExternalEdgeRow, key: HostSortKey): nu
 			return row.p95DurationMs
 	}
 }
+
+/** Every param the tabs own, `tab` included: none of them means anything off the service page. */
+export const SERVICE_TAB_ALL_PARAMS: ReadonlyArray<string> = [
+	"tab",
+	...SERVICE_TAB_PARAMS.api,
+	...SERVICE_TAB_PARAMS.deps,
+]

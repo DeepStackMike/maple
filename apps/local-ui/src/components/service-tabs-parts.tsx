@@ -1,7 +1,7 @@
 // Pieces the service page's API and Dependencies tabs share (Harbr's fork).
 
 import type { ReactNode } from "react"
-import { ArrowDownIcon, ChevronUpIcon } from "@maple/ui/components/icons"
+import { ChevronDownIcon, ChevronUpIcon } from "@maple/ui/components/icons"
 import { TableHead } from "@maple/ui/components/ui/table"
 import { formatErrorRate } from "@maple/ui/lib/format"
 import { cn } from "@maple/ui/lib/utils"
@@ -41,7 +41,11 @@ export function SortHead<K extends string>({
 			>
 				{children}
 				<span className={cn("size-3", !active && "invisible")} aria-hidden>
-					{sort.dir === "asc" ? <ChevronUpIcon className="size-3" /> : <ArrowDownIcon className="size-3" />}
+					{sort.dir === "asc" ? (
+						<ChevronUpIcon className="size-3" />
+					) : (
+						<ChevronDownIcon className="size-3" />
+					)}
 				</span>
 			</button>
 		</TableHead>
@@ -74,7 +78,11 @@ export function StatusMixBar({ mix, className }: { mix: StatusMix | null; classN
 			{shares
 				? MIX_SEGMENTS.map((s) =>
 						shares[s.key] > 0 ? (
-							<div key={s.key} className={cn("h-full", s.fill)} style={{ width: `${shares[s.key] * 100}%` }} />
+							<div
+								key={s.key}
+								className={cn("h-full", s.fill)}
+								style={{ width: `${shares[s.key] * 100}%` }}
+							/>
 						) : null,
 					)
 				: null}
@@ -85,12 +93,18 @@ export function StatusMixBar({ mix, className }: { mix: StatusMix | null; classN
 export function StatusMixLegend({ mix }: { mix: StatusMix | null }) {
 	const shares = mixShares(mix)
 	return (
-		<div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+		<div
+			className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+			title="Responses by status class, from whole hours"
+		>
+			<span>Hourly:</span>
 			{MIX_SEGMENTS.filter((s) => s.key !== "other" || (shares?.other ?? 0) > 0).map((s) => (
 				<span key={s.key} className="inline-flex items-center gap-1.5">
 					<span className={cn("size-2 rounded-full", s.fill)} aria-hidden />
 					{s.label}
-					{shares ? <span className="tabular-nums text-foreground">{formatErrorRate(shares[s.key])}</span> : null}
+					{shares ? (
+						<span className="tabular-nums text-foreground">{formatErrorRate(shares[s.key])}</span>
+					) : null}
 				</span>
 			))}
 		</div>
@@ -110,7 +124,9 @@ export function Kpi({
 }) {
 	return (
 		<div className="rounded-md border bg-card px-3 py-2" title={hint}>
-			<div className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">{label}</div>
+			<div className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+				{label}
+			</div>
 			<div className={cn("text-lg font-semibold tabular-nums", valueClassName)}>{value}</div>
 		</div>
 	)
@@ -121,7 +137,10 @@ export function ShareBar({ value, max, className }: { value: number; max: number
 	const pct = max > 0 ? Math.max(1, Math.min(100, (value / max) * 100)) : 0
 	return (
 		<div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-			<div className={cn("h-full rounded-full bg-primary/70", className)} style={{ width: `${pct}%` }} />
+			<div
+				className={cn("h-full rounded-full bg-primary/70", className)}
+				style={{ width: `${pct}%` }}
+			/>
 		</div>
 	)
 }

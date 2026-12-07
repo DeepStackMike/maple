@@ -3,7 +3,7 @@
 // detail opened in place (`ep=`). Adapted in shape from upstream v0.6.4's hosted
 // API tab (`apps/web/src/native/pages/service-detail/ApiTab.ts`, `endpoint-rows.ts`).
 
-import { Fragment, useMemo, useState } from "react"
+import { Fragment, useMemo, useState, type ReactNode } from "react"
 import { ChevronDownIcon, ChevronRightIcon } from "@maple/ui/components/icons"
 import { ErrorRateValue } from "@maple/ui/components/error-rate-value"
 import { LatencyValue } from "@maple/ui/components/latency-value"
@@ -11,7 +11,7 @@ import { Button } from "@maple/ui/components/ui/button"
 import { SearchInput } from "@maple/ui/components/ui/search-input"
 import { Spinner } from "@maple/ui/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@maple/ui/components/ui/table"
-import { formatBytes, formatDuration, formatErrorRate, formatNumber } from "@maple/ui/lib/format"
+import { formatBytes, formatDuration, formatErrorRate, formatNumber, formatRate } from "@maple/ui/lib/format"
 import { latencyToneClass } from "@maple/ui/lib/latency-tone"
 import { errorRateClass } from "@maple/ui/lib/error-rate"
 import { cn } from "@maple/ui/lib/utils"
@@ -21,7 +21,7 @@ import { failedWithoutData } from "../lib/query"
 import { hrefFor, type ParamUpdates } from "../lib/router"
 import {
 	API_SORT,
-	mixShares,
+	errorShares,
 	nextSort,
 	parseSort,
 	sortParam,
@@ -31,7 +31,7 @@ import {
 	type ApiEndpoint,
 	type ApiSortKey,
 } from "../lib/service-tabs"
-import { formatLocalTimestamp, parseClickHouseDateTime, toClickHouseDateTime } from "../lib/time"
+import { formatLocalTimestamp, toClickHouseDateTime } from "../lib/time"
 import { ErrorState } from "./view-states"
 import {
 	Kpi,
@@ -54,16 +54,19 @@ const methodTone = (method: string): string =>
 
 export function ServiceApiTab({
 	ctx,
+	windowSeconds,
 	hideHealthChecks,
 	query,
 	setParams,
 }: {
 	ctx: ServiceTabsContext
+	/** The range the reader picked, unpadded (`rangeWindowSeconds`): what a rate divides by. */
+	windowSeconds: number
 	hideHealthChecks: boolean
 	query: URLSearchParams
 	setParams: (updates: ParamUpdates) => void
 }) {
-	const api = useServiceApi(ctx, hideHealthChecks)
+	const api = useServiceApi(ctx, hideHealthChecks, windowSeconds)
 	const search = query.get("q") ?? ""
 	const sort = parseSort(query.get("sort"), API_SORT)
 	const selected = query.get("ep") ?? undefined
@@ -80,24 +83,29 @@ export function ServiceApiTab({
 	if (!api.data) return null
 
 	const { unserved } = api.data
-	const shares = mixShares(mix)
-	const seconds = Math.max(
-		1,
-		((parseClickHouseDateTime(ctx.bounds.endTime) ?? 0) - (parseClickHouseDateTime(ctx.bounds.startTime) ?? 0)) / 1000,
-	)
+	const shares = totals ? errorShares(totals) : null
+	const seconds = Math.max(1, api.data.windowSeconds)
 	const hasBody = (totals?.requestBodyCount ?? 0) > 0
 
-	const onSort = (column: ApiSortKey) => setParams({ sort: sortParam(nextSort(sort, column, API_SORT), API_SORT) })
+	const onSort = (column: ApiSortKey) =>
+		setParams({ sort: sortParam(nextSort(sort, column, API_SORT), API_SORT) })
 	const toggle = (spanName: string) => setParams({ ep: selected === spanName ? null : spanName })
 
 	return (
 		<div className="space-y-6 p-4" data-testid="service-api-tab">
 			{served && served.length > 0 && totals ? (
-				<section className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7" data-testid="api-kpis">
+				<section
+					className={cn(
+						"grid grid-cols-2 gap-3 sm:grid-cols-4",
+						hasBody ? "lg:grid-cols-8" : "lg:grid-cols-7",
+					)}
+					data-testid="api-kpis"
+				>
 					<Kpi label="Requests" value={formatNumber(totals.estimatedSpanCount)} />
 					<Kpi
 						label="Req/s"
-						value={(totals.estimatedSpanCount / seconds).toFixed(totals.estimatedSpanCount / seconds < 10 ? 2 : 1)}
+						value={formatRate(totals.estimatedSpanCount / seconds)}
+						hint="Requests over the range picked, per second"
 					/>
 					<Kpi
 						label="Error rate"
@@ -107,11 +115,13 @@ export function ServiceApiTab({
 					/>
 					<Kpi
 						label="4xx"
+						hint="Share of responses with a status, exact to the minute"
 						value={shares ? formatErrorRate(shares.s4xx) : "—"}
 						valueClassName={shares && shares.s4xx > 0 ? "text-severity-warn" : undefined}
 					/>
 					<Kpi
 						label="5xx"
+						hint="Share of responses with a status, exact to the minute"
 						value={shares ? formatErrorRate(shares.s5xx) : "—"}
 						valueClassName={shares && shares.s5xx > 0 ? "text-severity-error" : undefined}
 					/>
@@ -138,8 +148,12 @@ export function ServiceApiTab({
 			<section className="space-y-2">
 				<div className="flex flex-wrap items-center gap-3">
 					<SectionTitle>Endpoints</SectionTitle>
-					<span className="text-xs text-muted-foreground tabular-nums" data-testid="api-endpoint-count">
-						{search ? `${rows.length} of ${served?.length ?? 0}` : `${served?.length ?? 0}`} endpoints
+					<span
+						className="text-xs text-muted-foreground tabular-nums"
+						data-testid="api-endpoint-count"
+					>
+						{search ? `${rows.length} of ${served?.length ?? 0}` : `${served?.length ?? 0}`}{" "}
+						endpoints
 					</span>
 					<div className="ml-auto flex flex-wrap items-center gap-3">
 						<StatusMixLegend mix={mix} />
@@ -175,7 +189,12 @@ export function ServiceApiTab({
 									<SortHead column="errorRate" sort={sort} onSort={onSort}>
 										Error rate
 									</SortHead>
-									<TableHead className="w-28">Status</TableHead>
+									<TableHead
+										className="w-28"
+										title="2xx / 3xx / 4xx / 5xx, from whole hours"
+									>
+										Status (hourly)
+									</TableHead>
 									<SortHead column="s4xx" sort={sort} onSort={onSort}>
 										4xx · 5xx
 									</SortHead>
@@ -197,8 +216,13 @@ export function ServiceApiTab({
 										/>
 										{selected === endpoint.spanName ? (
 											<TableRow className="hover:bg-transparent">
-												<TableCell colSpan={COLUMN_COUNT} className="bg-muted/20 p-0">
-													<EndpointDetail ctx={ctx} endpoint={endpoint} />
+												<TableCell
+													colSpan={COLUMN_COUNT}
+													className="bg-muted/20 p-0 whitespace-normal"
+												>
+													<DetailFrame>
+														<EndpointDetail ctx={ctx} endpoint={endpoint} />
+													</DetailFrame>
 												</TableCell>
 											</TableRow>
 										) : null}
@@ -209,16 +233,16 @@ export function ServiceApiTab({
 					</div>
 				)}
 				<p className="text-xs text-muted-foreground">
-					Requests, error rate and latency are exact to the minute. The status mix and the endpoint
-					detail come from an hourly table, so they count the partial hours at each end of the range
-					whole.
+					Requests, error rate, 4xx, 5xx and latency are exact to the minute. The status bar and the
+					endpoint detail come from an hourly table, so they count the partial hours at each end of
+					the range whole.
 				</p>
 				{unserved.length > 0 ? (
 					<div className="space-y-2 text-xs text-muted-foreground">
 						<p>
-							{unserved.length} span {unserved.length === 1 ? "name" : "names"} shaped like an endpoint
-							never got a response from this service: outbound calls named after their HTTP method.
-							They are not counted above.{" "}
+							{unserved.length} span {unserved.length === 1 ? "name" : "names"} shaped like an
+							endpoint never got a response from this service: outbound calls named after their
+							HTTP method. They are not counted above.{" "}
 							<Button variant="link" size="xs" onClick={() => setShowUnserved((v) => !v)}>
 								{showUnserved ? "Hide" : "Show"}
 							</Button>
@@ -239,15 +263,23 @@ export function ServiceApiTab({
 	)
 }
 
-function EndpointRow({ endpoint, open, onToggle }: { endpoint: ApiEndpoint; open: boolean; onToggle: () => void }) {
-	const shares = mixShares(endpoint.mix)
+function EndpointRow({
+	endpoint,
+	open,
+	onToggle,
+}: {
+	endpoint: ApiEndpoint
+	open: boolean
+	onToggle: () => void
+}) {
+	const shares = endpoint.errorShares
 	return (
 		<TableRow
 			className={cn("cursor-pointer", open && "bg-muted/40")}
 			onClick={onToggle}
 			data-endpoint={endpoint.spanName}
 		>
-			<TableCell className="max-w-[28rem]">
+			<TableCell className="max-w-[14rem] sm:max-w-[28rem]">
 				<button
 					type="button"
 					className="flex w-full min-w-0 items-center gap-2 text-left outline-none focus-visible:underline"
@@ -329,43 +361,65 @@ function EndpointDetail({ ctx, endpoint }: { ctx: ServiceTabsContext; endpoint: 
 	const hasBody = (distribution?.bodyCount ?? 0) > 0
 
 	return (
-		<div className="grid gap-6 p-4 lg:grid-cols-2" data-testid="endpoint-detail">
+		<div className="grid gap-6 p-4 lg:grid-cols-2 [&>section]:min-w-0" data-testid="endpoint-detail">
 			<section className="space-y-2">
-				<SectionTitle hint={`${formatNumber(breakdownTotal)} responses`}>Status and error.type</SectionTitle>
+				<SectionTitle hint={`${formatNumber(breakdownTotal)} responses`}>
+					Status and error.type
+				</SectionTitle>
 				{breakdown.length === 0 ? (
-					<p className="text-xs text-muted-foreground">No responses with a status in these hours.</p>
+					<p className="text-xs text-muted-foreground">
+						No responses with a status in these hours.
+					</p>
 				) : (
-					<table className="w-full text-xs" data-testid="endpoint-breakdown">
-						<thead className="text-muted-foreground">
-							<tr>
-								<th className="py-1 text-left font-normal">Status</th>
-								<th className="py-1 text-left font-normal">error.type</th>
-								<th className="py-1 text-right font-normal">Responses</th>
-								<th className="w-24 py-1 text-right font-normal">Share</th>
-							</tr>
-						</thead>
-						<tbody>
-							{breakdown.map((row) => (
-								<tr key={`${row.httpStatusCode}|${row.errorType}`} className="border-t">
-									<td className={cn("py-1 font-mono", STATUS_TEXT[statusTone(row.httpStatusCode)])}>
-										{row.httpStatusCode}
-									</td>
-									<td className="max-w-48 truncate py-1 font-mono" title={row.errorType}>
-										{row.errorType || <span className="text-muted-foreground">—</span>}
-									</td>
-									<td className="py-1 text-right tabular-nums">{formatNumber(row.estimatedSpanCount)}</td>
-									<td className="py-1 text-right tabular-nums">
-										{breakdownTotal > 0 ? formatErrorRate(row.estimatedSpanCount / breakdownTotal) : "—"}
-									</td>
+					<div className="overflow-x-auto">
+						<table className="w-full text-xs" data-testid="endpoint-breakdown">
+							<thead className="text-muted-foreground">
+								<tr>
+									<th className="py-1 text-left font-normal">Status</th>
+									<th className="py-1 text-left font-normal">error.type</th>
+									<th className="py-1 text-right font-normal">Responses</th>
+									<th className="w-24 py-1 text-right font-normal">Share</th>
 								</tr>
-							))}
-						</tbody>
-					</table>
+							</thead>
+							<tbody>
+								{breakdown.map((row) => (
+									<tr key={`${row.httpStatusCode}|${row.errorType}`} className="border-t">
+										<td
+											className={cn(
+												"py-1 font-mono",
+												STATUS_TEXT[statusTone(row.httpStatusCode)],
+											)}
+										>
+											{row.httpStatusCode}
+										</td>
+										<td
+											className="max-w-48 truncate py-1 font-mono"
+											title={row.errorType}
+										>
+											{row.errorType || (
+												<span className="text-muted-foreground">—</span>
+											)}
+										</td>
+										<td className="py-1 text-right tabular-nums">
+											{formatNumber(row.estimatedSpanCount)}
+										</td>
+										<td className="py-1 text-right tabular-nums">
+											{breakdownTotal > 0
+												? formatErrorRate(row.estimatedSpanCount / breakdownTotal)
+												: "—"}
+										</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
 				)}
 			</section>
 
 			<section className="space-y-2">
-				<SectionTitle hint="Server spans with a status, whole hours">Latency distribution</SectionTitle>
+				<SectionTitle hint="Server spans with a status, whole hours">
+					Latency distribution
+				</SectionTitle>
 				{quantiles.length === 0 ? (
 					<p className="text-xs text-muted-foreground">No latency recorded in these hours.</p>
 				) : (
@@ -373,10 +427,19 @@ function EndpointDetail({ ctx, endpoint }: { ctx: ServiceTabsContext; endpoint: 
 						{quantiles.map((ms, i) => {
 							const level = ENDPOINT_LATENCY_QUANTILE_LEVELS[i] ?? 0
 							return (
-								<div key={level} className="grid grid-cols-[3.5rem_1fr_4.5rem] items-center gap-2 text-xs">
-									<span className="text-muted-foreground tabular-nums">{levelLabel(level)}</span>
+								<div
+									key={level}
+									className="grid grid-cols-[3.5rem_1fr_4.5rem] items-center gap-2 text-xs"
+								>
+									<span className="text-muted-foreground tabular-nums">
+										{levelLabel(level)}
+									</span>
 									<ShareBar value={ms} max={maxQuantile} />
-									<LatencyValue ms={ms} scale={level >= 0.95 ? "p95" : "p50"} className="text-right" />
+									<LatencyValue
+										ms={ms}
+										scale={level >= 0.95 ? "p95" : "p50"}
+										className="text-right"
+									/>
 								</div>
 							)
 						})}
@@ -396,7 +459,10 @@ function EndpointDetail({ ctx, endpoint }: { ctx: ServiceTabsContext; endpoint: 
 							["max", distribution.bodyMaxBytes],
 						] as const
 					).map(([label, bytes]) => (
-						<div key={label} className="grid grid-cols-[3.5rem_1fr_4.5rem] items-center gap-2 text-xs">
+						<div
+							key={label}
+							className="grid grid-cols-[3.5rem_1fr_4.5rem] items-center gap-2 text-xs"
+						>
 							<span className="text-muted-foreground">{label}</span>
 							<ShareBar value={bytes} max={distribution.bodyMaxBytes} />
 							<span className="text-right tabular-nums">{formatBytes(bytes)}</span>
@@ -417,7 +483,9 @@ function EndpointDetail({ ctx, endpoint }: { ctx: ServiceTabsContext; endpoint: 
 									<span className="min-w-0 flex-1 truncate font-mono" title={agent}>
 										{agent}
 									</span>
-									<span className="tabular-nums text-muted-foreground">{formatNumber(count)}</span>
+									<span className="tabular-nums text-muted-foreground">
+										{formatNumber(count)}
+									</span>
 								</div>
 								<ShareBar value={count} max={maxAgent} />
 							</li>
@@ -426,51 +494,73 @@ function EndpointDetail({ ctx, endpoint }: { ctx: ServiceTabsContext; endpoint: 
 				)}
 			</section>
 
-			<section className={cn("space-y-2", !hasBody && "lg:col-span-1")}>
+			<section className="space-y-2">
 				<SectionTitle hint="the slowest per hour and status">Slowest requests</SectionTitle>
 				{slowest.length === 0 ? (
 					<p className="text-xs text-muted-foreground">None in these hours.</p>
 				) : (
-					<table className="w-full text-xs" data-testid="endpoint-slowest">
-						<thead className="text-muted-foreground">
-							<tr>
-								<th className="py-1 text-left font-normal">When</th>
-								<th className="py-1 text-left font-normal">Status</th>
-								<th className="py-1 text-right font-normal">Duration</th>
-								<th className="py-1 text-right font-normal">Trace</th>
-							</tr>
-						</thead>
-						<tbody>
-							{slowest.map((row) => (
-								<tr key={`${row.traceId}|${row.timestampMs}`} className="border-t">
-									<td className="py-1 tabular-nums whitespace-nowrap">{formatLocalTimestamp(toClickHouseDateTime(row.timestampMs), { precision: "s" })}</td>
-									<td className={cn("py-1 font-mono", STATUS_TEXT[statusTone(row.httpStatusCode)])}>
-										{row.httpStatusCode}
-									</td>
-									<td className="py-1 text-right">
-										<LatencyValue ms={row.durationMs} scale="p95" />
-									</td>
-									<td className="py-1 text-right">
-										{row.traceId ? (
-											<a
-												href={hrefFor(`/traces/${encodeURIComponent(row.traceId)}`)}
-												className="font-mono text-primary hover:underline"
-												data-trace-link={row.traceId}
-											>
-												{row.traceId.slice(0, 8)}
-											</a>
-										) : (
-											"—"
-										)}
-									</td>
+					<div className="overflow-x-auto">
+						<table className="w-full text-xs" data-testid="endpoint-slowest">
+							<thead className="text-muted-foreground">
+								<tr>
+									<th className="py-1 text-left font-normal">When</th>
+									<th className="py-1 text-left font-normal">Status</th>
+									<th className="py-1 text-right font-normal">Duration</th>
+									<th className="py-1 text-right font-normal">Trace</th>
 								</tr>
-							))}
-						</tbody>
-					</table>
+							</thead>
+							<tbody>
+								{slowest.map((row) => (
+									<tr key={`${row.traceId}|${row.timestampMs}`} className="border-t">
+										<td className="py-1 tabular-nums whitespace-nowrap">
+											{formatLocalTimestamp(toClickHouseDateTime(row.timestampMs), {
+												precision: "s",
+											})}
+										</td>
+										<td
+											className={cn(
+												"py-1 font-mono",
+												STATUS_TEXT[statusTone(row.httpStatusCode)],
+											)}
+										>
+											{row.httpStatusCode}
+										</td>
+										<td className="py-1 text-right">
+											<LatencyValue ms={row.durationMs} scale="p95" />
+										</td>
+										<td className="py-1 text-right">
+											{row.traceId ? (
+												<a
+													href={hrefFor(
+														`/traces/${encodeURIComponent(row.traceId)}`,
+													)}
+													className="font-mono text-primary hover:underline"
+													data-trace-link={row.traceId}
+												>
+													{row.traceId.slice(0, 8)}
+												</a>
+											) : (
+												"—"
+											)}
+										</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
 				)}
 			</section>
 		</div>
 	)
+}
+
+/**
+ * An expanded row's content. On a phone the table scrolls sideways, so the
+ * detail sticks to the visible left edge and is never wider than the screen;
+ * from `md` up it spans the table as usual.
+ */
+export function DetailFrame({ children }: { children: ReactNode }) {
+	return <div className="sticky left-0 max-w-[calc(100vw-2rem)] md:max-w-none">{children}</div>
 }
 
 export function CenteredSpinner({ className }: { className?: string }) {

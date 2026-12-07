@@ -1,6 +1,6 @@
 // The service page's Dependencies tab (Harbr's fork): the database query
 // shapes this service sends, with a shape's slowest spans opened in place
-// (`shape=`), and the hosts, queues and RPC targets it calls. Adapted in shape
+// (`dbq=`), and the hosts, queues and RPC targets it calls. Adapted in shape
 // from upstream v0.6.4's hosted Dependencies tab
 // (`apps/web/src/native/pages/service-detail/DependenciesTab.ts`).
 
@@ -10,9 +10,13 @@ import { ErrorRateValue } from "@maple/ui/components/error-rate-value"
 import { LatencyValue } from "@maple/ui/components/latency-value"
 import { Badge } from "@maple/ui/components/ui/badge"
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@maple/ui/components/ui/table"
-import { formatNumber } from "@maple/ui/lib/format"
+import { formatDuration, formatNumber } from "@maple/ui/lib/format"
 import { cn } from "@maple/ui/lib/utils"
-import type { ServiceDbQueryRow, ServiceExternalEdgeRow } from "@maple/query-engine/ch/harbr-service-tabs"
+import {
+	dbQuerySpansWindow,
+	type ServiceDbQueryRow,
+	type ServiceExternalEdgeRow,
+} from "@maple/query-engine/ch/harbr-service-tabs"
 import {
 	useServiceDbQuerySpans,
 	useServiceDependencies,
@@ -35,7 +39,7 @@ import {
 	type HostSortKey,
 } from "../lib/service-tabs"
 import { formatLocalTimestamp, toClickHouseDateTime } from "../lib/time"
-import { CenteredSpinner } from "./service-api-tab"
+import { CenteredSpinner, DetailFrame } from "./service-api-tab"
 import { MutedBox, SectionTitle, SortHead } from "./service-tabs-parts"
 import { ErrorState } from "./view-states"
 
@@ -119,7 +123,7 @@ export function ServiceDependenciesTab({
 												onClick={() => setParams({ dbq: open ? null : id })}
 												data-shape={id}
 											>
-												<TableCell className="max-w-[36rem]">
+												<TableCell className="max-w-[14rem] sm:max-w-[36rem]">
 													<button
 														type="button"
 														aria-expanded={open}
@@ -134,10 +138,17 @@ export function ServiceDependenciesTab({
 														) : (
 															<ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
 														)}
-														<Badge variant="meta" className="shrink-0 px-1.5 py-0 text-[10px]">
+														<Badge
+															variant="meta"
+															className="hidden shrink-0 px-1.5 py-0 text-[10px] sm:inline-flex"
+															title={databaseLabel(row)}
+														>
 															{databaseLabel(row)}
 														</Badge>
-														<span className="truncate font-mono text-xs" title={row.queryLabel}>
+														<span
+															className="truncate font-mono text-xs"
+															title={row.queryLabel}
+														>
 															{row.queryLabel}
 														</span>
 													</button>
@@ -148,11 +159,11 @@ export function ServiceDependenciesTab({
 												<TableCell
 													className={cn(
 														"text-right tabular-nums whitespace-nowrap",
-														row.errorCount > 0 && "text-severity-error",
+														row.estimatedErrorCount > 0 && "text-severity-error",
 													)}
 												>
-													{formatNumber(row.errorCount)}
-													{row.errorCount > 0 ? (
+													{formatNumber(row.estimatedErrorCount)}
+													{row.estimatedErrorCount > 0 ? (
 														<span className="ml-1 text-xs">
 															(<ErrorRateValue rate={row.errorRate} />)
 														</span>
@@ -167,8 +178,13 @@ export function ServiceDependenciesTab({
 											</TableRow>
 											{open ? (
 												<TableRow className="hover:bg-transparent">
-													<TableCell colSpan={5} className="bg-muted/20 p-0">
-														<DbQueryDetail ctx={ctx} dbQuery={row} />
+													<TableCell
+														colSpan={5}
+														className="bg-muted/20 p-0 whitespace-normal"
+													>
+														<DetailFrame>
+															<DbQueryDetail ctx={ctx} dbQuery={row} />
+														</DetailFrame>
 													</TableCell>
 												</TableRow>
 											) : null}
@@ -186,7 +202,9 @@ export function ServiceDependenciesTab({
 					External hosts
 				</SectionTitle>
 				{hosts.length === 0 ? (
-					<MutedBox>No outbound HTTP, messaging or RPC calls from this service in this range.</MutedBox>
+					<MutedBox>
+						No outbound HTTP, messaging or RPC calls from this service in this range.
+					</MutedBox>
 				) : (
 					<div className="overflow-x-auto rounded-md border">
 						<Table data-testid="deps-hosts">
@@ -246,7 +264,7 @@ function serviceLinkParams(query: URLSearchParams): URLSearchParams {
 function HostRow({ row, query }: { row: ServiceExternalEdgeRow; query: URLSearchParams }) {
 	return (
 		<TableRow data-host={row.targetName}>
-			<TableCell className="max-w-[32rem]">
+			<TableCell className="max-w-[14rem] sm:max-w-[32rem]">
 				<div className="flex min-w-0 items-center gap-2">
 					<Badge variant="meta" className="shrink-0 px-1.5 py-0 text-[10px]">
 						{row.targetSystem ? `${row.targetType} · ${row.targetSystem}` : row.targetType}
@@ -268,7 +286,7 @@ function HostRow({ row, query }: { row: ServiceExternalEdgeRow; query: URLSearch
 					) : null}
 				</div>
 			</TableCell>
-			<TableCell className="text-right tabular-nums">{formatNumber(row.callCount)}</TableCell>
+			<TableCell className="text-right tabular-nums">{formatNumber(row.estimatedCallCount)}</TableCell>
 			<TableCell className={cn("text-right tabular-nums", row.errorCount > 0 && "text-severity-error")}>
 				{formatNumber(row.errorCount)}
 			</TableCell>
@@ -278,17 +296,31 @@ function HostRow({ row, query }: { row: ServiceExternalEdgeRow; query: URLSearch
 			<TableCell className="text-right">
 				<LatencyValue ms={row.p50DurationMs} scale="p50" />
 			</TableCell>
-			<TableCell className="text-right" title={`max ${row.maxDurationMs.toFixed(1)} ms`}>
+			<TableCell className="text-right" title={`max ${formatDuration(row.maxDurationMs)}`}>
 				<LatencyValue ms={row.p95DurationMs} scale="p95" />
 			</TableCell>
 		</TableRow>
 	)
 }
 
+const WINDOW_DAY = new Intl.DateTimeFormat(undefined, {
+	month: "short",
+	day: "numeric",
+	hour: "2-digit",
+	minute: "2-digit",
+})
+
+/** "Dec 1, 10:00 – Dec 7, 16:00", plus why when the read was capped. */
+function spanWindowLabel(window: { startMs: number; endMs: number; capped: boolean }): string {
+	const span = `${WINDOW_DAY.format(window.startMs)} – ${WINDOW_DAY.format(window.endMs)}`
+	return window.capped ? `${span} (the last 7 days this shape was seen)` : span
+}
+
 function DbQueryDetail({ ctx, dbQuery }: { ctx: ServiceTabsContext; dbQuery: ServiceDbQueryRow }) {
 	const spans = useServiceDbQuerySpans(ctx, dbQuery)
+	const spansWindow = dbQuerySpansWindow(ctx.bounds, dbQuery)
 	return (
-		<div className="space-y-4 p-4" data-testid="shape-detail">
+		<div className="min-w-0 space-y-4 p-4" data-testid="shape-detail">
 			{dbQuery.sampleStatement ? (
 				<section className="space-y-1">
 					<SectionTitle>Sample statement</SectionTitle>
@@ -298,57 +330,76 @@ function DbQueryDetail({ ctx, dbQuery }: { ctx: ServiceTabsContext; dbQuery: Ser
 				</section>
 			) : null}
 			<section className="space-y-1">
-				<SectionTitle hint={`p50 ${dbQuery.p50DurationMs.toFixed(1)} ms`}>Slowest spans in this range</SectionTitle>
+				<SectionTitle
+					hint={`p50 ${formatDuration(dbQuery.p50DurationMs)} · p95 ${formatDuration(dbQuery.p95DurationMs)}`}
+				>
+					Slowest spans, {spanWindowLabel(spansWindow)}
+				</SectionTitle>
 				{spans.isPending ? (
 					<CenteredSpinner className="h-20" />
 				) : failedWithoutData(spans) ? (
 					<ErrorState label="slow spans" error={spans.error} onRetry={() => spans.refetch()} />
 				) : (spans.data ?? []).length === 0 ? (
 					<p className="text-xs text-muted-foreground">
-						No span of this shape is stored in the range (the rollup keeps query shapes longer than spans).
+						No span of this shape is stored in that window (the rollup keeps query shapes longer
+						than spans).
 					</p>
 				) : (
-					<table className="w-full text-xs" data-testid="shape-spans">
-						<thead className="text-muted-foreground">
-							<tr>
-								<th className="py-1 text-left font-normal">When</th>
-								<th className="py-1 text-left font-normal">Status</th>
-								<th className="py-1 text-left font-normal">Statement</th>
-								<th className="py-1 text-right font-normal">Duration</th>
-								<th className="py-1 text-right font-normal">Trace</th>
-							</tr>
-						</thead>
-						<tbody>
-							{(spans.data ?? []).map((span) => (
-								<tr key={span.spanId} className="border-t">
-									<td className="py-1 tabular-nums whitespace-nowrap">
-										{formatLocalTimestamp(toClickHouseDateTime(span.timestampMs), { precision: "s" })}
-									</td>
-									<td className={cn("py-1", span.statusCode === "Error" && "text-severity-error")}>
-										{span.statusCode || "Unset"}
-									</td>
-									<td className="max-w-96 truncate py-1 font-mono" title={span.statement}>
-										{span.statement || <span className="text-muted-foreground">—</span>}
-									</td>
-									<td className="py-1 text-right">
-										<LatencyValue ms={span.durationMs} scale="p95" />
-									</td>
-									<td className="py-1 text-right">
-										<a
-											href={hrefFor(
-												`/traces/${encodeURIComponent(span.traceId)}`,
-												new URLSearchParams({ spanId: span.spanId }),
-											)}
-											className="font-mono text-primary hover:underline"
-											data-trace-link={span.traceId}
-										>
-											{span.traceId.slice(0, 8)}
-										</a>
-									</td>
+					<div className="overflow-x-auto">
+						<table className="w-full text-xs" data-testid="shape-spans">
+							<thead className="text-muted-foreground">
+								<tr>
+									<th className="py-1 pr-3 text-left font-normal">When</th>
+									<th className="py-1 pr-3 text-left font-normal">Status</th>
+									<th className="py-1 text-left font-normal">Statement</th>
+									<th className="py-1 text-right font-normal">Duration</th>
+									<th className="py-1 text-right font-normal">Trace</th>
 								</tr>
-							))}
-						</tbody>
-					</table>
+							</thead>
+							<tbody>
+								{(spans.data ?? []).map((span) => (
+									<tr key={`${span.traceId}|${span.spanId}`} className="border-t">
+										<td className="py-1 pr-3 tabular-nums whitespace-nowrap">
+											{formatLocalTimestamp(toClickHouseDateTime(span.timestampMs), {
+												precision: "s",
+											})}
+										</td>
+										<td
+											className={cn(
+												"py-1",
+												span.statusCode === "Error" && "text-severity-error",
+											)}
+										>
+											{span.statusCode || "Unset"}
+										</td>
+										<td
+											className="max-w-96 truncate py-1 font-mono"
+											title={span.statement}
+										>
+											{span.statement || (
+												<span className="text-muted-foreground">—</span>
+											)}
+										</td>
+										<td className="py-1 text-right">
+											<LatencyValue ms={span.durationMs} scale="p95" />
+										</td>
+										<td className="py-1 text-right">
+											<a
+												href={hrefFor(
+													`/traces/${encodeURIComponent(span.traceId)}`,
+													new URLSearchParams({ spanId: span.spanId }),
+												)}
+												className="font-mono text-primary hover:underline"
+												data-trace-link={span.traceId}
+											>
+												{span.traceId.slice(0, 8)}
+											</a>
+										</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
 				)}
 			</section>
 		</div>

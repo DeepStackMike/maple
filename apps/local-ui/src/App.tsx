@@ -10,6 +10,7 @@ import { MetricDetailView } from "./views/metric-detail-view"
 import { ErrorsView } from "./views/errors-view"
 import { ServicesListView } from "./views/services-list-view"
 import { ServiceDetailView } from "./views/service-detail-view"
+import { SERVICE_TAB_ALL_PARAMS } from "./lib/service-tabs"
 import { ServiceMapView } from "./views/service-map-view"
 import { SessionsListView } from "./views/sessions-list-view"
 import { SessionDetailView } from "./views/session-detail-view"
@@ -91,6 +92,9 @@ function activeSection(route: Route): Section {
 /** Detail-page params that must not leak back into a list's filters. */
 const DETAIL_ONLY_PARAMS = ["spanId", "view"]
 
+/** Harbr: the service page's tab state too (`q` would otherwise filter the services list). */
+const SERVICE_DETAIL_ONLY_PARAMS = [...DETAIL_ONLY_PARAMS, ...SERVICE_TAB_ALL_PARAMS]
+
 export function App() {
 	const { path, query } = useLocation()
 	const route = parseRoute(path)
@@ -116,11 +120,13 @@ export function App() {
 
 	// Back returns to wherever the detail was opened from (Errors, a session, a
 	// log...); with no in-app history it falls back to the list, filters intact.
-	const back = (listPath: string) => () => {
-		const fallback = new URLSearchParams(query)
-		for (const key of DETAIL_ONLY_PARAMS) fallback.delete(key)
-		goBack(listPath, fallback)
-	}
+	const back =
+		(listPath: string, detailOnly: ReadonlyArray<string> = DETAIL_ONLY_PARAMS) =>
+		() => {
+			const fallback = new URLSearchParams(query)
+			for (const key of detailOnly) fallback.delete(key)
+			goBack(listPath, fallback)
+		}
 	const backLabel = (listLabel: string) => (canGoBackInApp() ? "Back" : listLabel)
 
 	return (
@@ -176,7 +182,7 @@ export function App() {
 										<ServiceDetailView
 											serviceName={route.serviceName}
 											backLabel={backLabel("Services")}
-											onBack={back("/services")}
+											onBack={back("/services", SERVICE_DETAIL_ONLY_PARAMS)}
 										/>
 									) : route.name === "services" ? (
 										<ServicesListView />

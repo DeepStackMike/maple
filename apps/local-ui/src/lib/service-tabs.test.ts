@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest"
-import type { ServiceEndpointRow, ServiceEndpointStatusClassRow } from "@maple/query-engine/ch/harbr-service-tabs"
+import type {
+	ServiceEndpointRow,
+	ServiceEndpointStatusClassRow,
+} from "@maple/query-engine/ch/harbr-service-tabs"
 import {
 	API_SORT,
+	SERVICE_TAB_ALL_PARAMS,
+	errorShares,
 	DB_SORT,
 	matchesSearch,
 	mixShares,
@@ -33,7 +38,10 @@ const row = (spanName: string, over: Partial<ServiceEndpointRow> = {}): ServiceE
 	...over,
 })
 
-const cls = (spanName: string, over: Partial<ServiceEndpointStatusClassRow> = {}): ServiceEndpointStatusClassRow => ({
+const cls = (
+	spanName: string,
+	over: Partial<ServiceEndpointStatusClassRow> = {},
+): ServiceEndpointStatusClassRow => ({
 	spanName,
 	total: 10,
 	s2xx: 10,
@@ -99,14 +107,41 @@ describe("service tabs", () => {
 			],
 			[],
 		)
-		expect(visibleEndpoints(served, "users get", { key: "p95", dir: "desc" }).map((e) => e.spanName)).toEqual([
-			"GET /api/users",
-		])
+		expect(
+			visibleEndpoints(served, "users get", { key: "p95", dir: "desc" }).map((e) => e.spanName),
+		).toEqual(["GET /api/users"])
 		expect(visibleEndpoints(served, "", { key: "p95", dir: "desc" }).map((e) => e.spanName)).toEqual([
 			"GET /api/orders",
 			"GET /api/users",
 			"POST /api/users",
 		])
 		expect(matchesSearch("GET /x", "")).toBe(true)
+	})
+
+	it("takes 4xx and 5xx from the exact counters, and serves only what answered with a status", () => {
+		const { served, unserved } = toApiEndpoints(
+			[
+				row("GET /a", { httpStatusCount: 20, http4xxCount: 5, http5xxCount: 1 }),
+				// The hourly table has a status for it, the exact window none: not served.
+				row("GET /edge", { httpStatusCount: 0 }),
+			],
+			[cls("GET /a", { s4xx: 9 }), cls("GET /edge")],
+		)
+		expect(served.map((e) => e.spanName)).toEqual(["GET /a"])
+		expect(unserved.map((e) => e.spanName)).toEqual(["GET /edge"])
+		expect(served[0]!.errorShares).toEqual({ s4xx: 0.25, s5xx: 0.05 })
+		expect(errorShares({ httpStatusCount: 0, http4xxCount: 0, http5xxCount: 0 })).toBeNull()
+	})
+
+	it("names every tab param, for the back fallback to strip", () => {
+		expect([...SERVICE_TAB_ALL_PARAMS].sort()).toEqual([
+			"dbq",
+			"dbsort",
+			"ep",
+			"hostsort",
+			"q",
+			"sort",
+			"tab",
+		])
 	})
 })
