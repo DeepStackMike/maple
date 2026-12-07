@@ -125,3 +125,16 @@
 .stale-notice {
 	animation: stale-notice-in 150ms ease-out 800ms both;
 }
+
+/* Trace timeline bars (packages/ui use-trace-timeline.ts): a light tint of the bar's
+   hue under the light theme, the original deep fill under dark. */
+:root {
+	--timeline-bar-l: 0.93;
+	--timeline-bar-c: 0.045;
+	--timeline-bar-error-c: 0.07;
+}
+.dark {
+	--timeline-bar-l: 0.22;
+	--timeline-bar-c: 0.015;
+	--timeline-bar-error-c: 0.06;
+}

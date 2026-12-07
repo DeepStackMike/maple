@@ -11,13 +11,20 @@ import { computeDefaultExpandedSpanIds, countDescendants } from "./auto-collapse
 export { clampViewport }
 
 const ERROR_HUE = 25
-const NEUTRAL_FILL = "oklch(0.22 0.005 0)"
+// Bar fills read their lightness and chroma from theme variables (defaults: the dark
+// palette, so an app that sets none looks as before). Harbr's local UI sets a light
+// palette in apps/local-ui/src/styles.css; a fixed 0.22 lightness drew every bar
+// near-black under the light theme.
+const FILL_L = "var(--timeline-bar-l, 0.22)"
+const FILL_C = "var(--timeline-bar-c, 0.015)"
+const ERROR_FILL_C = "var(--timeline-bar-error-c, 0.06)"
+const NEUTRAL_FILL = `oklch(${FILL_L} 0.005 0)`
 const NEUTRAL_BORDER = "oklch(0.45 0.02 0)"
 
 function barFillFromHue(hue: number | null, isError: boolean, statusPreset: boolean): string {
-	if (isError && !statusPreset) return `oklch(0.22 0.06 ${ERROR_HUE})`
+	if (isError && !statusPreset) return `oklch(${FILL_L} ${ERROR_FILL_C} ${ERROR_HUE})`
 	if (hue === null) return NEUTRAL_FILL
-	return `oklch(0.22 0.015 ${hue})`
+	return `oklch(${FILL_L} ${FILL_C} ${hue})`
 }
 
 function barBorderFromHue(hue: number | null, isError: boolean, statusPreset: boolean): string {
