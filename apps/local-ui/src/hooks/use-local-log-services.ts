@@ -11,8 +11,7 @@ import {
 	type ProjectServices,
 } from "../lib/project-scope"
 import type { TimeBounds } from "../lib/time"
-import { logAttributeQueryFilters } from "../lib/log-attribute-filters"
-import { attrsKey, type LogFilters } from "./use-local-logs"
+import { facetKey, logsQueryOptions, withoutFacet, type LogFilters } from "./use-local-logs"
 import { windowed } from "../lib/query-cache"
 
 /**
@@ -28,19 +27,23 @@ import { windowed } from "../lib/query-cache"
 export function compileLocalLogServicesQuery(
 	startTime: string,
 	endTime: string,
-	filters: Pick<LogFilters, "severity" | "environment" | "search" | "attrs"> = {},
+	filters: LogFilters = {},
 	project: ProjectServices = undefined,
 ) {
+	// The service facet's own include and exclude never narrow it, so an
+	// excluded service still lists (unticked) where it can be put back.
+	const { serviceNames, excludedServiceNames, ...options } = logsQueryOptions(
+		withoutFacet(filters, "service"),
+		project,
+	)
+	void excludedServiceNames
 	return CH.compile(
 		CH.logsBreakdownQuery({
 			groupBy: "service",
 			limit: null,
 			source: "raw",
-			serviceNames: project,
-			severity: filters.severity,
-			environments: filters.environment ? [filters.environment] : undefined,
-			search: filters.search,
-			...logAttributeQueryFilters(filters.attrs),
+			serviceNames,
+			...options,
 		}),
 		localParams({ startTime, endTime }),
 	)
@@ -52,17 +55,19 @@ export function useLocalLogServices(filters: LogFilters, bounds: TimeBounds, sco
 			"local",
 			"logs",
 			"services",
-			filters.severity ?? null,
-			filters.environment ?? null,
-			filters.search ?? null,
-			attrsKey(filters.attrs),
+			facetKey(filters, "service"),
 			projectKey(scope),
 			boundsKey(bounds),
 		]),
 		staleTime: 60_000,
 		placeholderData: scopedPlaceholder(scope),
 		queryFn: scopedQueryFn(scope, async ({ signal }) => {
-			if (matchesNothing(scope.services)) return []
+			if (
+				matchesNothing(
+					logsQueryOptions(withoutFacet(filters, "service"), scope.services).serviceNames,
+				)
+			)
+				return []
 			const compiled = compileLocalLogServicesQuery(
 				bounds.startTime,
 				bounds.endTime,

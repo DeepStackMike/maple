@@ -35,6 +35,11 @@ import { LogDetailSheet } from "./log-detail-sheet"
 import { StackTrace } from "./stack-trace"
 import { CodeBlock } from "./code-block"
 import { collectCodeAttributes } from "../lib/code-block"
+import { CopyButton } from "@maple/ui/components/ui/copy-button"
+import { calculateSelfTime } from "@maple/ui/lib/colors"
+import { formatPercent } from "@maple/ui/lib/format"
+import { spanSummaryBlocks } from "../lib/span-summary"
+import { SpanSummaryBlocks } from "./span-summary-blocks"
 
 /** The panel's two tabs, named so a caller can open it on one. */
 export type SpanPanelTab = "details" | "logs"
@@ -68,6 +73,8 @@ interface SpanDetailPanelProps {
 	 */
 	tab: SpanPanelTab
 	onTabChange: (tab: SpanPanelTab) => void
+	/** Harbr: selects another span of the trace (the parent ID's link). Omit for none. */
+	onSelectSpan?: (spanId: string) => void
 }
 
 /**
@@ -119,6 +126,7 @@ export function SpanDetailPanel({
 	onClose,
 	tab,
 	onTabChange,
+	onSelectSpan,
 }: SpanDetailPanelProps) {
 	const cacheInfo = getCacheInfo(span.spanAttributes)
 	const statusStyle = getSpanStatusBadgeClass(span.statusCode)
@@ -153,6 +161,14 @@ export function SpanDetailPanel({
 	// payload in a value cell is unreadable, and reading it is the whole point of
 	// having opened the panel.
 	const payloads = useMemo(() => collectCodeAttributes(spanAttributes), [spanAttributes])
+	// Harbr: upstream's grouped blocks (HTTP, database, cache, platform) and summary figures.
+	const resourceAttributes = detail.data?.resourceAttributes ?? span.resourceAttributes ?? {}
+	const blocks = useMemo(
+		() => spanSummaryBlocks(spanAttributes, resourceAttributes),
+		[spanAttributes, resourceAttributes],
+	)
+	const selfTimeMs = span.children.length > 0 ? calculateSelfTime(span, span.children) : null
+	const traceShare = totalDurationMs > 0 && !span.isMissing ? span.durationMs / totalDurationMs : null
 	const tableAttributes = withoutKeys(spanAttributes, [
 		...(exception?.consumedKeys ?? []),
 		...payloads.map((payload) => payload.key),
@@ -162,7 +178,7 @@ export function SpanDetailPanel({
 		<aside
 			ref={focusOnMount}
 			tabIndex={-1}
-			className="flex h-full w-full shrink-0 flex-col overflow-hidden border-l bg-background focus:outline-none sm:w-[28rem]"
+			className="relative z-10 flex h-full w-full shrink-0 flex-col overflow-hidden border-l bg-background focus:outline-none sm:w-[28rem]"
 		>
 			{/* Header: the left rail carries the span's service identity color */}
 			<div className="relative flex shrink-0 items-center justify-between border-b px-3 py-2">
@@ -213,6 +229,19 @@ export function SpanDetailPanel({
 							</CopyableValue>
 						</span>
 					</div>
+					{selfTimeMs !== null && (
+						<span
+							className="font-mono text-muted-foreground"
+							title="Time not spent in child spans"
+						>
+							self <span className="text-foreground">{formatDuration(selfTimeMs)}</span>
+						</span>
+					)}
+					{traceShare !== null && (
+						<span className="font-mono text-muted-foreground">
+							{formatPercent(traceShare, { floor: 0.001 })} of trace
+						</span>
+					)}
 					<Badge variant="outline" size="xs" className={statusStyle}>
 						{span.statusCode || "Unset"}
 					</Badge>
@@ -222,6 +251,8 @@ export function SpanDetailPanel({
 						</Badge>
 					)}
 				</div>
+
+				<SpanSummaryBlocks blocks={blocks} />
 
 				{/* Error section */}
 				{span.statusCode === "Error" && span.statusMessage && (
@@ -293,16 +324,22 @@ export function SpanDetailPanel({
 								<h4 className="text-xs font-medium text-muted-foreground">Identifiers</h4>
 								<KeyValueList className="gap-1 rounded-md border p-2">
 									<KeyValue label="Span ID" mono>
-										<CopyableValue value={span.spanId}>{span.spanId}</CopyableValue>
+										<IdValue value={span.spanId} label="span ID" />
 									</KeyValue>
 									<KeyValue label="Trace ID" mono>
-										<CopyableValue value={span.traceId}>{span.traceId}</CopyableValue>
+										<IdValue value={span.traceId} label="trace ID" />
 									</KeyValue>
 									{span.parentSpanId && (
 										<KeyValue label="Parent span ID" mono>
-											<CopyableValue value={span.parentSpanId}>
-												{span.parentSpanId}
-											</CopyableValue>
+											<IdValue
+												value={span.parentSpanId}
+												label="parent span ID"
+												onSelect={
+													onSelectSpan
+														? () => onSelectSpan(span.parentSpanId)
+														: undefined
+												}
+											/>
 										</KeyValue>
 									)}
 								</KeyValueList>
@@ -354,9 +391,7 @@ export function SpanDetailPanel({
 										groupByNamespace
 									/>
 									<ResourceAttributesSection
-										attributes={
-											detail.data?.resourceAttributes ?? span.resourceAttributes ?? {}
-										}
+										attributes={resourceAttributes}
 										groupByNamespace
 									/>
 								</>
@@ -442,5 +477,38 @@ function SpanLogs({
 			</div>
 			<LogDetailSheet log={selectedLog} open={sheetOpen} onOpenChange={setSheetOpen} />
 		</>
+	)
+}
+
+/**
+ * Harbr: an ID with a visible one-click copy button beside it (upstream's span
+ * card copies on click too; the button makes it findable), and, for the
+ * parent, a link that selects that span.
+ */
+function IdValue({ value, label, onSelect }: { value: string; label: string; onSelect?: () => void }) {
+	return (
+		<span className="flex min-w-0 items-center gap-1">
+			{onSelect ? (
+				<button
+					type="button"
+					onClick={onSelect}
+					title="Select the parent span"
+					className="min-w-0 truncate text-left underline decoration-dotted underline-offset-2 hover:text-primary"
+				>
+					{value}
+				</button>
+			) : (
+				<CopyableValue value={value} label={label} className="min-w-0 truncate">
+					{value}
+				</CopyableValue>
+			)}
+			<CopyButton
+				value={value}
+				label={label}
+				iconSize={11}
+				data-testid={`copy-${label.replace(/\s+/g, "-")}`}
+				className="size-5 shrink-0 text-muted-foreground hover:text-foreground"
+			/>
+		</span>
 	)
 }

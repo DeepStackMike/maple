@@ -45,6 +45,7 @@ import {
 	useLocalLogs,
 	useLocalLogSeverities,
 	logHistogramBucketSeconds,
+	type LogFacet,
 	type LogFilters,
 } from "../hooks/use-local-logs"
 import { useLocalLogPatterns } from "../hooks/use-local-log-patterns"
@@ -107,6 +108,24 @@ import {
 } from "../components/toolbar"
 import { ErrorState, ListSkeleton } from "../components/view-states"
 import { failedWithoutData } from "../lib/query"
+import { ColumnsPicker, WhereClauseBar } from "../components/logs-explorer-controls"
+import {
+	activeFilterCount as countActiveFilters,
+	COLUMNS_PARAM,
+	explorerStateOf,
+	FACET_PARAMS,
+	FILTER_PARAMS,
+	listParam,
+	pinnableColumns,
+	pinnedColumnOf,
+	pinnedColumnsOf,
+	pinnedColumnValue,
+	storeColumns,
+	storedColumns,
+	togglePinnedColumn,
+	WHERE_PARAM,
+	type PinnedColumn,
+} from "../lib/logs-explorer"
 
 const ROW_HEIGHT = 36
 /** Chips shown beside the message; the rest are in the drawer. */
@@ -120,6 +139,8 @@ type RenderPage = (props: {
 	since: number
 	/** Wraps the reload button in the live-tail controls; absent and it stands alone. */
 	live?: LiveSlot
+	/** Harbr: the pinned-column picker (list mode only). */
+	columns?: ReactNode
 	children: ReactNode
 }) => ReactNode
 
@@ -142,26 +163,46 @@ function setQueryList(key: string, values: ReadonlyArray<string>): void {
 	navigate(current.path, next, { replace: true })
 }
 
+/** Removes every value of these params at once, from the live hash. */
+function clearQueryParams(keys: ReadonlyArray<string>): void {
+	const current = parseLocation(window.location.hash.replace(/^#/, ""))
+	const next = new URLSearchParams(current.query)
+	for (const key of keys) next.delete(key)
+	navigate(current.path, next, { replace: true })
+}
+
+/** `localStorage`, or nothing where the browser blocks it. */
+function safeLocalStorage(): Storage | undefined {
+	try {
+		return window.localStorage
+	} catch {
+		return undefined
+	}
+}
+
 export function LogsView() {
 	const [query, setParams] = useQueryParams()
 	const [range, setRange] = useRange()
 	const timeWindow = useTimeWindow(range)
 	const queryClient = useQueryClient()
 	const mode: LogsMode = query.get("mode") === "patterns" ? "patterns" : "list"
-	const attrsParam = query.getAll(ATTRS_PARAM)
-	const attrsSignature = attrsParam.join("\n")
-	// Identity-stable per value, so query keys and memoized rows hold still.
-	const attrs = useMemo(() => (attrsSignature === "" ? [] : attrsSignature.split("\n")), [attrsSignature])
-	const filters: LogFilters = useMemo(
-		() => ({
-			service: query.get("service") || undefined,
-			severity: query.get("severity") || undefined,
-			environment: query.get("env") || undefined,
-			search: query.get("q") || undefined,
-			attrs: attrs.length > 0 ? attrs : undefined,
-		}),
-		[query, attrs],
+	// Harbr: include / exclude facets, the where clause and pinned columns
+	// (lib/logs-explorer.ts). Keyed on the hash text, so the filters object is
+	// identity-stable per value and query keys hold still.
+	const queryText = query.toString()
+	const explorer = useMemo(() => explorerStateOf(new URLSearchParams(queryText)), [queryText])
+	const filters: LogFilters = explorer.filters
+	const attrs = useMemo(() => filters.attrs ?? [], [filters.attrs])
+	const [storedPins, setStoredPins] = useState(() => storedColumns(safeLocalStorage()))
+	const pinnedColumns = useMemo(
+		() => pinnedColumnsOf(new URLSearchParams(queryText), storedPins),
+		[queryText, storedPins],
 	)
+	const setPinnedColumns = useCallback((next: ReadonlyArray<string>) => {
+		storeColumns(safeLocalStorage(), next)
+		setStoredPins([...next])
+		setQueryList(COLUMNS_PARAM, next)
+	}, [])
 
 	/**
 	 * The range a histogram zoom was taken from, so "reset" can return to it.
@@ -225,47 +266,44 @@ export function LogsView() {
 		const filter = decodeLogAttributeFilter(entry)
 		return filter ? [{ entry, filter }] : []
 	})
-	const activeFilterCount =
-		[filters.service, filters.severity, filters.environment].filter(Boolean).length + decodedAttrs.length
-	const clearFacets = () => {
-		setParams({ service: null, severity: null, env: null })
-		setQueryList(ATTRS_PARAM, [])
-	}
-	const clearFilters = () => {
-		setParams({ service: null, severity: null, env: null, q: null })
-		setQueryList(ATTRS_PARAM, [])
+	const activeFilterCount = countActiveFilters(filters)
+	const clearFacets = () => clearQueryParams(FILTER_PARAMS)
+	const clearFilters = () => clearQueryParams([...FILTER_PARAMS, "q"])
+	const facetChips = (facet: LogFacet, label: string): ActiveFilterChip[] => {
+		const { include, exclude } = FACET_PARAMS[facet]
+		const included = listParam(query, include)
+		const excluded = listParam(query, exclude)
+		return [
+			...(excluded.length > 0
+				? [
+						{
+							id: exclude,
+							label,
+							values: excluded,
+							negated: true,
+							onRemove: () => setQueryList(exclude, []),
+						},
+					]
+				: []),
+			...(included.length > 0
+				? [{ id: include, label, values: included, onRemove: () => setQueryList(include, []) }]
+				: []),
+		]
 	}
 
 	// One account of the query above the results; the attribute filters have no
 	// sidebar section, so this is where they are seen and removed.
 	const filterChips: ActiveFilterChip[] = [
-		...(filters.severity
+		...facetChips("severity", "Severity"),
+		...facetChips("environment", "Environment"),
+		...facetChips("service", "Service"),
+		...(filters.where
 			? [
 					{
-						id: "severity",
-						label: "Severity",
-						values: [filters.severity],
-						onRemove: () => setParams({ severity: null }),
-					},
-				]
-			: []),
-		...(filters.environment
-			? [
-					{
-						id: "env",
-						label: "Environment",
-						values: [filters.environment],
-						onRemove: () => setParams({ env: null }),
-					},
-				]
-			: []),
-		...(filters.service
-			? [
-					{
-						id: "service",
-						label: "Service",
-						values: [filters.service],
-						onRemove: () => setParams({ service: null }),
+						id: WHERE_PARAM,
+						label: "Where",
+						values: [filters.where],
+						onRemove: () => setParams({ [WHERE_PARAM]: null }),
 					},
 				]
 			: []),
@@ -300,28 +338,40 @@ export function LogsView() {
 				<FilterSection
 					title="Severity"
 					options={severityOptions}
-					selected={filters.severity ? [filters.severity] : []}
-					onChange={(vals) => setParams({ severity: vals.at(-1) ?? null })}
+					selected={filters.severities ?? []}
+					onChange={(vals) => setQueryList(FACET_PARAMS.severity.include, vals)}
+					excluded={filters.excludedSeverities ?? []}
+					onExcludedChange={(vals) => setQueryList(FACET_PARAMS.severity.exclude, vals)}
 					colorMap={severityColors}
 				/>
 				<FilterSection
 					title="Environment"
 					options={environments.data ?? []}
-					selected={filters.environment ? [filters.environment] : []}
-					onChange={(vals) => setParams({ env: vals.at(-1) ?? null })}
+					selected={filters.environments ?? []}
+					onChange={(vals) => setQueryList(FACET_PARAMS.environment.include, vals)}
+					excluded={filters.excludedEnvironments ?? []}
+					onExcludedChange={(vals) => setQueryList(FACET_PARAMS.environment.exclude, vals)}
 				/>
 				<SearchableFilterSection
 					title="Service"
 					options={services.data ?? []}
-					selected={filters.service ? [filters.service] : []}
-					onChange={(vals) => setParams({ service: vals.at(-1) ?? null })}
+					selected={filters.services ?? []}
+					onChange={(vals) => setQueryList(FACET_PARAMS.service.include, vals)}
+					excluded={filters.excludedServices ?? []}
+					onExcludedChange={(vals) => setQueryList(FACET_PARAMS.service.exclude, vals)}
 					colorMap={serviceColorMap(services.data ?? [])}
 				/>
 			</FilterSidebarBody>
 		</FilterSidebarFrame>
 	)
 
-	const renderPage: RenderPage = ({ stat, since, live: liveControls, children }) => {
+	const renderPage: RenderPage = ({
+		stat,
+		since,
+		live: liveControls,
+		columns: columnsControl,
+		children,
+	}) => {
 		const reloadButton = <RefreshButton advance={timeWindow.advance} since={since} />
 		return (
 			<PageShell
@@ -359,6 +409,12 @@ export function LogsView() {
 				}
 			>
 				<div className="flex h-full min-h-0 flex-col">
+					<WhereClauseBar
+						value={explorer.whereText}
+						error={explorer.whereError}
+						onApply={(clause) => setParams({ [WHERE_PARAM]: clause })}
+						trailing={columnsControl}
+					/>
 					{filterChips.length > 0 ? (
 						<ActiveFilterChips
 							chips={filterChips}
@@ -423,6 +479,8 @@ export function LogsView() {
 				openToken={query.get(LOG_PARAM)}
 				onOpenToken={(token) => setParams({ [LOG_PARAM]: token })}
 				onAttributeFilter={addAttributeFilter}
+				pinnedColumns={pinnedColumns}
+				onPinnedColumnsChange={setPinnedColumns}
 				scrollRef={scrollRef}
 				onStreamInspect={reportStreamInspect}
 				live={
@@ -519,6 +577,8 @@ function LogListMode({
 	openToken,
 	onOpenToken,
 	onAttributeFilter,
+	pinnedColumns,
+	onPinnedColumnsChange,
 	scrollRef,
 	onStreamInspect,
 	live,
@@ -538,6 +598,9 @@ function LogListMode({
 	openToken: string | null
 	onOpenToken: (token: string | null) => void
 	onAttributeFilter: (filter: LogAttributeFilter) => void
+	/** Harbr: attribute columns pinned beside the message. */
+	pinnedColumns: ReadonlyArray<string>
+	onPinnedColumnsChange: (columns: ReadonlyArray<string>) => void
 	scrollRef: RefObject<HTMLDivElement | null>
 	onStreamInspect: (patch: Partial<StreamInspect>) => void
 	/** The live-tail controls around the reload button; absent for a custom range. */
@@ -598,6 +661,8 @@ function LogListMode({
 	}, [hasStream, onStreamInspect])
 	useLayoutEffect(() => () => onStreamInspect({ hovering: false, scrolledAway: false }), [onStreamInspect])
 
+	const columns = useMemo(() => pinnedColumns.map(pinnedColumnOf), [pinnedColumns])
+	const pinnable = useMemo(() => pinnableColumns(rows.slice(0, 500)), [rows])
 	const volume = histogram.data ?? EMPTY_LOG_HISTOGRAM
 	// The window as asked for (unpadded), for the empty strip's baseline labels.
 	const requestedWindow = resolveRangeWindow(range, anchorMs)
@@ -608,6 +673,14 @@ function LogListMode({
 		stat: null,
 		since: logs.dataUpdatedAt,
 		live,
+		columns: (
+			<ColumnsPicker
+				pinned={pinnedColumns}
+				available={pinnable}
+				onToggle={(id) => onPinnedColumnsChange(togglePinnedColumn(pinnedColumns, id))}
+				onClear={() => onPinnedColumnsChange([])}
+			/>
+		),
 		children: (
 			<div className="flex h-full min-h-0 flex-col">
 				{/* Hidden only until the first answer: once the histogram has
@@ -677,7 +750,7 @@ function LogListMode({
 									logs.isPlaceholderData && "opacity-60 transition-opacity",
 								)}
 							>
-								<ColumnHeader />
+								<ColumnHeader columns={columns} />
 								<div
 									role="list"
 									aria-label="Logs"
@@ -695,6 +768,7 @@ function LogListMode({
 												selected={selectedKey === logKey(log)}
 												onClick={openLog}
 												onAttributeFilter={onAttributeFilter}
+												columns={columns}
 											/>
 										)
 									})}
@@ -724,7 +798,7 @@ function LogListMode({
 }
 
 /** Sticky column labels, always shown: a dense stream without them reads as a wall of text. */
-function ColumnHeader() {
+function ColumnHeader({ columns }: { columns: ReadonlyArray<PinnedColumn> }) {
 	return (
 		<Eyebrow
 			as="div"
@@ -735,6 +809,16 @@ function ColumnHeader() {
 			</span>
 			<span className="hidden w-11 shrink-0 md:inline-block">Level</span>
 			<span className="hidden w-32 shrink-0 lg:inline-block">Service</span>
+			{columns.map((column) => (
+				<span
+					key={column.id}
+					data-testid="logs-pinned-column-header"
+					className="hidden w-32 shrink-0 truncate normal-case @2xl/log:inline-block"
+					title={column.id}
+				>
+					{column.key}
+				</span>
+			))}
 			<span className="min-w-0 flex-1">Message</span>
 		</Eyebrow>
 	)
@@ -760,8 +844,10 @@ function LogRow({
 	selected,
 	onClick,
 	onAttributeFilter,
+	columns,
 }: {
 	log: LocalLog
+	columns: ReadonlyArray<PinnedColumn>
 	search: string | undefined
 	top: number
 	height: number
@@ -842,6 +928,19 @@ function LogRow({
 					{log.serviceName}
 				</span>
 			</span>
+			{columns.map((column) => {
+				const value = pinnedColumnValue(log, column)
+				return (
+					<span
+						key={column.id}
+						data-testid="logs-pinned-column-cell"
+						className="hidden w-32 shrink-0 truncate text-foreground/80 @2xl/log:inline-block"
+						title={value === "" ? `${column.key}: (none)` : `${column.key}: ${value}`}
+					>
+						{value === "" ? <span className="text-muted-foreground/50">—</span> : value}
+					</span>
+				)
+			})}
 			<span className="flex min-w-0 flex-1 items-center gap-2">
 				{/* The message keeps at least 60% of the lane; chips clip after it. */}
 				<span

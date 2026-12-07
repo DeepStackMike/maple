@@ -31,6 +31,8 @@ import { useLocalConnection } from "./hooks/use-local-connection"
 import { useShownData } from "./hooks/use-shown-data"
 import { rangeFromQuery } from "./hooks/use-range"
 import { highlightJson } from "./lib/highlight"
+import { useMountEffect } from "@maple/ui/hooks/use-mount-effect"
+import { findPageSearch, hasOpenDialog, isFocusSearchKey } from "./lib/focus-search"
 
 type Route =
 	| { name: "home" }
@@ -101,6 +103,24 @@ const DETAIL_ONLY_PARAMS = ["spanId", "view"]
 /** Harbr: the service page's tab state too (`q` would otherwise filter the services list). */
 const SERVICE_DETAIL_ONLY_PARAMS = [...DETAIL_ONLY_PARAMS, ...SERVICE_TAB_ALL_PARAMS]
 
+/** Harbr: `/` focuses the page's search box (lib/focus-search.ts), as upstream's Local root does. */
+function SlashFocusSearch() {
+	useMountEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (!isFocusSearchKey(event) || hasOpenDialog(document)) return
+			const main = document.querySelector("main") ?? document.body
+			const input = findPageSearch(main)
+			if (!input) return
+			event.preventDefault()
+			input.focus()
+			input.select()
+		}
+		document.addEventListener("keydown", onKeyDown)
+		return () => document.removeEventListener("keydown", onKeyDown)
+	})
+	return null
+}
+
 export function App() {
 	const { path, query } = useLocation()
 	const route = parseRoute(path)
@@ -142,6 +162,7 @@ export function App() {
 				<AnchoredToastProvider>
 					<SidebarProvider defaultOpen={readSidebarOpen()} className="min-h-dvh">
 						<AppSidebar active={section} linkQuery={sectionQuery} />
+						<SlashFocusSearch />
 						<SidebarInset className="h-dvh text-foreground">
 							{/* Harbr fork: the project and environment pickers stay in a slim
 							    bar above every page rather than in the sidebar, which

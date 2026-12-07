@@ -32,7 +32,7 @@ describe("compileLocalLogServicesQuery", () => {
 	it("narrows by severity and search but never by the service it is listing", () => {
 		const { sql } = Effect.runSync(
 			compileLocalLogServicesQuery("2026-07-30 13:05:00", "2026-07-30 14:05:00", {
-				severity: "ERROR",
+				severities: ["ERROR"],
 				search: "timeout",
 			}),
 		)

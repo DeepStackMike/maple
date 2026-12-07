@@ -2,7 +2,7 @@
 // view's time window (or refetches when it is already current), and the range
 // select is bound to local mode's presets.
 
-import { useCallback, useId, useRef, useState } from "react"
+import { useCallback, useId, useRef, useState, type ComponentProps } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Checkbox } from "@maple/ui/components/ui/checkbox"
 import { Label } from "@maple/ui/components/ui/label"
@@ -10,6 +10,7 @@ import { NativeSelect, NativeSelectOption } from "@maple/ui/components/ui/native
 import {
 	RefreshButton as SharedRefreshButton,
 	TimeRangeSelect as SharedTimeRangeSelect,
+	ToolbarSearch as SharedToolbarSearch,
 } from "@maple/ui/components/toolbar"
 import { Popover, PopoverPopup } from "@maple/ui/components/ui/popover"
 import {
@@ -24,7 +25,20 @@ import { cn } from "@maple/ui/lib/utils"
 import { useNewDataSince } from "../hooks/use-local-server-status"
 import { INTERNAL_TRAFFIC_MODES, type InternalTrafficMode } from "../lib/internal-traffic"
 
-export { Toolbar, ToolbarSearch, ToolbarStat, ToolbarStats } from "@maple/ui/components/toolbar"
+export { Toolbar, ToolbarStat, ToolbarStats } from "@maple/ui/components/toolbar"
+
+/**
+ * Harbr: the shared toolbar search, marked as the page's search box so `/`
+ * focuses it (lib/focus-search.ts). `display: contents`, so the wrapper adds
+ * no box and the input keeps its place in the toolbar's flex row.
+ */
+export function ToolbarSearch(props: ComponentProps<typeof SharedToolbarSearch>) {
+	return (
+		<span data-page-search="" className="contents">
+			<SharedToolbarSearch {...props} />
+		</span>
+	)
+}
 
 /**
  * Manual reload for the active view. With a time window, refresh re-anchors it

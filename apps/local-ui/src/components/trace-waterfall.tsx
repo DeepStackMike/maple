@@ -135,6 +135,7 @@ export function TraceWaterfall({
 					tab={panelTab}
 					onTabChange={(next) => onPanelTabChange(next)}
 					onClose={() => onSelectSpan(undefined)}
+					onSelectSpan={onSelectSpan}
 				/>
 			) : null}
 		</div>

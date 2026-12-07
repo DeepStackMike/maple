@@ -39,7 +39,11 @@ import { cn } from "@maple/ui/lib/utils"
 import { logKey, type LocalLog } from "../lib/log-shape"
 import { hrefFor } from "../lib/router"
 import { formatLocalDateTime, formatUtcTitle } from "../lib/time"
-import { LogErrorBanner } from "@maple/ui/components/logs/log-error-banner"
+import { ErrorSection } from "@maple/ui/components/error-section"
+import { useCopy } from "@maple/ui/hooks/use-copy"
+import { SparkleIcon } from "@maple/ui/components/icons"
+import { formatLogAiPrompt, isErrorLog } from "../lib/log-ai-prompt"
+import { LogTraceTimeline } from "./log-trace-timeline"
 import { SearchInput } from "@maple/ui/components/ui/search-input"
 import { CodeBlock } from "./code-block"
 import { collectCodeAttributes, detectLanguage } from "../lib/code-block"
@@ -74,6 +78,8 @@ export function LogDetailSheet({
 
 	const sev = severityLabel(log.severityText, log.severityNumber).toUpperCase()
 	const showErrorBanner = sev === "ERROR" || sev === "FATAL" || sev === "CRITICAL"
+	// Harbr: "Copy as AI prompt" on error logs and logs carrying an exception.
+	const offerPrompt = showErrorBanner || isErrorLog(log, log.severityNumber)
 	// Identity used to remount the attributes panel (resets its search) per log.
 	const identity = logKey(log)
 	const traceHref = log.traceId
@@ -91,7 +97,8 @@ export function LogDetailSheet({
 
 				<LogHeroHeader log={log} onClose={() => onOpenChange(false)} />
 				<LogMetaStrip log={log} traceHref={traceHref} onOpenTrace={onOpenTrace} />
-				{showErrorBanner && <LogErrorBanner log={log} />}
+				{showErrorBanner && <LogErrorCard log={log} />}
+				{offerPrompt && <AiPromptBar log={log} traceHref={traceHref} />}
 
 				<Tabs defaultValue="attributes" className="flex min-h-0 flex-1 flex-col">
 					<TabsList variant="underline" className="shrink-0 px-4">
@@ -141,6 +148,7 @@ export function LogDetailSheet({
 										log={log}
 										traceHref={traceHref}
 										onOpenTrace={onOpenTrace}
+										onSelectLog={onSelectLog}
 									/>
 								</div>
 							</ScrollArea>
@@ -387,10 +395,12 @@ function LogTracePanel({
 	log,
 	traceHref,
 	onOpenTrace,
+	onSelectLog,
 }: {
 	log: LocalLog
 	traceHref: string
 	onOpenTrace: () => void
+	onSelectLog?: (log: LocalLog) => void
 }) {
 	return (
 		<div className="space-y-3">
@@ -413,6 +423,8 @@ function LogTracePanel({
 				<PulseIcon />
 				Open trace
 			</Button>
+			{/* Harbr: the trace's spans and logs, from upstream's log sheet. */}
+			<LogTraceTimeline log={log} onSelectLog={onSelectLog} onNavigate={onOpenTrace} />
 		</div>
 	)
 }
@@ -451,5 +463,50 @@ function LogRawPanel({ log }: { log: LocalLog }) {
 			lineNumbers
 			collapseAfter={40}
 		/>
+	)
+}
+
+/**
+ * Harbr: the error banner without `@maple/ui`'s built-in prompt button (its
+ * prompt is message + service only); the sheet's own "Copy as AI prompt" sits
+ * under it. Same message, title and badge as `LogErrorBanner`.
+ */
+function LogErrorCard({ log }: { log: LocalLog }) {
+	const message = log.logAttributes["exception.message"] ?? log.logAttributes["error.message"] ?? log.body
+	if (!message) return null
+	return (
+		<ErrorSection
+			message={message}
+			title={log.severityText.toUpperCase() === "FATAL" ? "Fatal" : "Error"}
+			badge={log.logAttributes["exception.type"] ?? log.logAttributes["error.type"]}
+		/>
+	)
+}
+
+/** Copies the error as a Markdown prompt for an agent (`lib/log-ai-prompt.ts`). */
+function AiPromptBar({ log, traceHref }: { log: LocalLog; traceHref: string | undefined }) {
+	const { copy, status } = useCopy({ successMessage: "Copied as an AI prompt" })
+	const prompt = () =>
+		formatLogAiPrompt(log, {
+			traceUrl: traceHref ? new URL(traceHref, window.location.href).toString() : undefined,
+			logUrl: logPermalink(log),
+		})
+	return (
+		<div className="mx-3 mb-2 flex shrink-0 items-center gap-2">
+			<Button
+				variant="outline"
+				size="xs"
+				className="gap-1"
+				data-testid="log-copy-ai-prompt"
+				data-copy-status={status}
+				onClick={() => void copy(prompt())}
+			>
+				<SparkleIcon size={12} />
+				{status === "copied" ? "Prompt copied" : "Copy as AI prompt"}
+			</Button>
+			<span className="truncate text-[11px] text-muted-foreground">
+				Message, service, version, time, trace, attributes and stack, as Markdown.
+			</span>
+		</div>
 	)
 }

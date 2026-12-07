@@ -5,6 +5,7 @@ import { boundsKey, executeLocalCompiledQuery, localParams, noCursor } from "@/l
 import { compareSeverity, normalizeLog, type LocalLog } from "../lib/log-shape"
 import { parseClickHouseDateTime, type TimeBounds } from "../lib/time"
 import { logAttributeQueryFilters } from "../lib/log-attribute-filters"
+import { compileLogsWhereClause, logsExplorerQuery } from "@maple/query-engine/ch/harbr-logs-explorer"
 import {
 	CONTEXT_SIZE,
 	contextKey,
@@ -20,7 +21,6 @@ import {
 	projectKey,
 	scopedPlaceholder,
 	scopedQueryFn,
-	scopeServices,
 	type ProjectScope,
 } from "../lib/project-scope"
 import { windowed } from "../lib/query-cache"
@@ -40,16 +40,19 @@ const PAGE_SIZE = 50
 const HISTOGRAM_TARGET_POINTS = 120
 
 export interface LogFilters {
-	/** Exact service name match. */
-	service?: string
-	/** Exact severity text match (e.g. `ERROR`). */
-	severity?: string
+	/** Any of these services (the sidebar's included values). */
+	services?: ReadonlyArray<string>
+	excludedServices?: ReadonlyArray<string>
+	/** Exact `SeverityText` values, matched in every spelling of their level. */
+	severities?: ReadonlyArray<string>
+	excludedSeverities?: ReadonlyArray<string>
 	/**
-	 * Exact deployment-environment match (e.g. `production`). `unknown` matches
-	 * rows with no environment attribute — the query engine reads the column
-	 * through `envLabel` on both the facet and the predicate side.
+	 * Deployment environments (e.g. `production`). `unknown` matches rows with
+	 * no environment attribute: the query engine reads the column through
+	 * `envLabel` on both the facet and the predicate side.
 	 */
-	environment?: string
+	environments?: ReadonlyArray<string>
+	excludedEnvironments?: ReadonlyArray<string>
 	/** Substring match on the log body. */
 	search?: string
 	/**
@@ -58,30 +61,71 @@ export interface LogFilters {
 	 * list, the histogram and every facet alike.
 	 */
 	attrs?: ReadonlyArray<string>
+	/**
+	 * A where clause that compiles (`harbr-logs-explorer.ts`). The page keeps an
+	 * invalid one out of the filters and shows why instead.
+	 */
+	where?: string
 }
 
 /**
  * The filter set as the query builders spell it — one place, every caller.
  *
- * The header project arrives as its services and is intersected with the
- * sidebar's service (`serviceNames` would otherwise win over `serviceName`
- * outright, so the two cannot both be passed). An empty intersection is
- * answered by the callers without SQL: the logs builders read `[]` as no filter.
+ * Harbr: compiled by the fork's `logsExplorerQuery`, which intersects the
+ * header project, the sidebar's includes and the where clause's, and adds up
+ * their exclusions. When the includes cannot overlap, `serviceNames` comes
+ * back as `[]`, which every caller already answers without SQL through
+ * `matchesNothing` (the builders read `[]` as no filter).
  */
 export function logsQueryOptions(filters: LogFilters, project: ProjectScope["services"] = undefined) {
-	const services = scopeServices(project, filters.service)
-	return {
-		serviceNames: services,
-		severity: filters.severity,
-		environments: filters.environment ? [filters.environment] : undefined,
+	const compiled = compileLogsWhereClause(filters.where)
+	const attributes = logAttributeQueryFilters(filters.attrs)
+	const { options, matchesNothing } = logsExplorerQuery({
+		project,
+		services: filters.services,
+		excludedServices: filters.excludedServices,
+		severities: filters.severities,
+		excludedSeverities: filters.excludedSeverities,
+		environments: filters.environments,
+		excludedEnvironments: filters.excludedEnvironments,
 		search: filters.search,
-		...logAttributeQueryFilters(filters.attrs),
-	}
+		attributeFilters: attributes.attributeFilters,
+		resourceAttributeFilters: attributes.resourceAttributeFilters,
+		clause: compiled.ok ? compiled.clause : undefined,
+	})
+	return matchesNothing ? { ...options, serviceNames: [] as ReadonlyArray<string> } : options
 }
 
 /** The attribute filters' part of a facet's query key: order-free, so a reordered URL hits the cache. */
 export function attrsKey(attrs: ReadonlyArray<string> | undefined): string | null {
 	return attrs && attrs.length > 0 ? [...attrs].sort().join("\n") : null
+}
+
+/** Facet dimensions: each facet counts under every filter but its own. */
+export type LogFacet = "service" | "severity" | "environment"
+
+/** The filters without one facet's own include and exclude lists. */
+export function withoutFacet(filters: LogFilters, facet: LogFacet): LogFilters {
+	if (facet === "service") return { ...filters, services: undefined, excludedServices: undefined }
+	if (facet === "severity") return { ...filters, severities: undefined, excludedSeverities: undefined }
+	return { ...filters, environments: undefined, excludedEnvironments: undefined }
+}
+
+/** A facet's query key part: the other filters, order-free. */
+export function facetKey(filters: LogFilters, facet: LogFacet): string {
+	const rest = withoutFacet(filters, facet)
+	const sorted = (values: ReadonlyArray<string> | undefined) => (values ? [...values].sort() : [])
+	return JSON.stringify([
+		sorted(rest.services),
+		sorted(rest.excludedServices),
+		sorted(rest.severities),
+		sorted(rest.excludedSeverities),
+		sorted(rest.environments),
+		sorted(rest.excludedEnvironments),
+		rest.search ?? null,
+		attrsKey(rest.attrs),
+		rest.where ?? null,
+	])
 }
 
 type LogCursor = NonNullable<CH.LogsListOpts["cursorIdentity"]>
@@ -191,17 +235,14 @@ export function useLocalLogSeverities(filters: LogFilters, bounds: TimeBounds, s
 		...windowed([
 			"local",
 			"log-severities",
-			filters.service ?? null,
-			filters.environment ?? null,
-			filters.search ?? null,
-			attrsKey(filters.attrs),
+			facetKey(filters, "severity"),
 			projectKey(scope),
 			boundsKey(bounds),
 		]),
 		staleTime: 60_000,
 		placeholderData: scopedPlaceholder(scope),
 		queryFn: scopedQueryFn(scope, async ({ signal }) => {
-			const options = logsQueryOptions({ ...filters, severity: undefined }, scope.services)
+			const options = logsQueryOptions(withoutFacet(filters, "severity"), scope.services)
 			if (matchesNothing(options.serviceNames)) return []
 			const compiled = CH.compile(
 				CH.logsBreakdownQuery({
@@ -243,17 +284,14 @@ export function useLocalLogEnvironments(filters: LogFilters, bounds: TimeBounds,
 			"local",
 			"logs",
 			"environments",
-			filters.service ?? null,
-			filters.severity ?? null,
-			filters.search ?? null,
-			attrsKey(filters.attrs),
+			facetKey(filters, "environment"),
 			projectKey(scope),
 			boundsKey(bounds),
 		]),
 		staleTime: 60_000,
 		placeholderData: scopedPlaceholder(scope),
 		queryFn: scopedQueryFn(scope, async ({ signal }) => {
-			const options = logsQueryOptions({ ...filters, environment: undefined }, scope.services)
+			const options = logsQueryOptions(withoutFacet(filters, "environment"), scope.services)
 			if (matchesNothing(options.serviceNames)) return []
 			const compiled = CH.compile(
 				CH.logsBreakdownQuery({
