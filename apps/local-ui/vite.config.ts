@@ -12,11 +12,20 @@ const LOCAL_BINARY_URL = process.env.MAPLE_LOCAL_URL ?? "http://127.0.0.1:4318"
 // `maple start` forwards the page's `Origin` verbatim and is refused with 403,
 // so drop it: a request without `Origin` is treated as server-to-server, which
 // is what a proxy hop is.
+//
+// Harbr: a remote Maple that requires a bearer (a sidecar query key, say) gets
+// `MAPLE_LOCAL_ACCESS_TOKEN` from the dev server's environment, as the `maple`
+// CLI reads it. The browser never sees it; unset, nothing is added.
+const ACCESS_TOKEN = process.env.MAPLE_LOCAL_ACCESS_TOKEN
+type ProxyRequest = { removeHeader: (name: string) => void; setHeader: (name: string, value: string) => void }
 const proxyTo = (target: string) => ({
 	target,
 	changeOrigin: true,
-	configure: (proxy: { on: (event: "proxyReq", handler: (req: { removeHeader: (name: string) => void }) => void) => void }) => {
-		proxy.on("proxyReq", (req) => req.removeHeader("origin"))
+	configure: (proxy: { on: (event: "proxyReq", handler: (req: ProxyRequest) => void) => void }) => {
+		proxy.on("proxyReq", (req) => {
+			req.removeHeader("origin")
+			if (ACCESS_TOKEN) req.setHeader("authorization", `Bearer ${ACCESS_TOKEN}`)
+		})
 	},
 })
 

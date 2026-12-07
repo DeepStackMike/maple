@@ -35,6 +35,14 @@ import { HideHealthChecksToggle, RefreshButton, TimeRangeSelect } from "../compo
 import type { GoldenSignalPoint } from "../lib/golden-signals"
 import { EmptyState, ErrorState } from "../components/view-states"
 import { failedWithoutData } from "../lib/query"
+import { Tabs, TabsList, TabsTrigger } from "@maple/ui/components/ui/tabs"
+import { useEnvironment } from "../hooks/use-environment"
+import { useNamespaceServices } from "../hooks/use-namespace-services"
+import { inProject, type ServiceTabsContext } from "../hooks/use-service-tabs"
+import { useQueryParams } from "../lib/router"
+import { parseServiceTab, SERVICE_TAB_PARAMS, SERVICE_TABS, type ServiceTab } from "../lib/service-tabs"
+import { ServiceApiTab } from "../components/service-api-tab"
+import { ServiceDependenciesTab } from "../components/service-dependencies-tab"
 
 const CHART_SERIES_LIMIT = 8
 
@@ -73,6 +81,18 @@ export function ServiceDetailView({ serviceName, backLabel, onBack }: ServiceDet
 
 	const stats = overview.data?.stats
 
+	// Harbr: the API and Dependencies tabs (`tab=api|deps`; the overview carries no param).
+	const [query, setParams] = useQueryParams()
+	const tab = parseServiceTab(query.get("tab"))
+	const [environment] = useEnvironment()
+	const project = useNamespaceServices(bounds)
+	const tabsCtx: ServiceTabsContext = { serviceName, bounds, environment, project }
+	const openTab = (next: ServiceTab) => {
+		const clear: Record<string, null> = {}
+		for (const key of SERVICE_TAB_PARAMS[tab]) clear[key] = null
+		setParams({ ...clear, tab: next === "overview" ? null : next })
+	}
+
 	return (
 		<div className="flex h-full flex-col">
 			<div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-2">
@@ -89,8 +109,10 @@ export function ServiceDetailView({ serviceName, backLabel, onBack }: ServiceDet
 						{environment}
 					</Badge>
 				))}
-				<div className="ml-auto flex items-center gap-2">
-					<HideHealthChecksToggle hidden={hideHealthChecks} onChange={setHideHealthChecks} />
+				<div className="ml-auto flex flex-wrap items-center gap-2">
+					{tab !== "deps" ? (
+						<HideHealthChecksToggle hidden={hideHealthChecks} onChange={setHideHealthChecks} />
+					) : null}
 					<Button variant="outline" size="sm" render={<a href={tracesHref(serviceName, range)} />}>
 						View traces
 					</Button>
@@ -99,8 +121,43 @@ export function ServiceDetailView({ serviceName, backLabel, onBack }: ServiceDet
 				</div>
 			</div>
 
+			<Tabs
+				className="shrink-0 gap-0 border-b px-4"
+				value={tab}
+				onValueChange={(next) => openTab(parseServiceTab(String(next)))}
+			>
+				<TabsList variant="underline">
+					{SERVICE_TABS.map((option) => (
+						<TabsTrigger
+							key={option.key}
+							value={option.key}
+							className="h-8 text-xs"
+							data-testid={`service-tab-${option.key}`}
+						>
+							{option.label}
+						</TabsTrigger>
+					))}
+				</TabsList>
+			</Tabs>
+
 			<div className="min-h-0 flex-1 overflow-auto">
-				{overview.isPending ? (
+				{tab !== "overview" && !project.isPending && !inProject(tabsCtx) ? (
+					<div className="flex h-full items-center justify-center">
+						<EmptyState
+							title={`${serviceName} is not in the ${project.namespace ?? ""} project`}
+							hint="Pick its project, or all projects, in the header."
+						/>
+					</div>
+				) : tab === "api" ? (
+					<ServiceApiTab
+						ctx={tabsCtx}
+						hideHealthChecks={hideHealthChecks}
+						query={query}
+						setParams={setParams}
+					/>
+				) : tab === "deps" ? (
+					<ServiceDependenciesTab ctx={tabsCtx} query={query} setParams={setParams} />
+				) : overview.isPending ? (
 					<div className="flex h-full items-center justify-center">
 						<Spinner />
 					</div>
