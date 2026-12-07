@@ -98,7 +98,9 @@ export function LogDetailSheet({
 				<LogHeroHeader log={log} onClose={() => onOpenChange(false)} />
 				<LogMetaStrip log={log} traceHref={traceHref} onOpenTrace={onOpenTrace} />
 				{showErrorBanner && <LogErrorCard log={log} />}
-				{offerPrompt && <AiPromptBar log={log} traceHref={traceHref} />}
+				{offerPrompt && (
+					<AiPromptBar log={log} traceHref={traceHref} withoutCard={!showErrorBanner} />
+				)}
 
 				<Tabs defaultValue="attributes" className="flex min-h-0 flex-1 flex-col">
 					<TabsList variant="underline" className="shrink-0 px-4">
@@ -484,7 +486,16 @@ function LogErrorCard({ log }: { log: LocalLog }) {
 }
 
 /** Copies the error as a Markdown prompt for an agent (`lib/log-ai-prompt.ts`). */
-function AiPromptBar({ log, traceHref }: { log: LocalLog; traceHref: string | undefined }) {
+function AiPromptBar({
+	log,
+	traceHref,
+	withoutCard,
+}: {
+	log: LocalLog
+	traceHref: string | undefined
+	/** No error card above it (a WARN log with `error.type`): it needs its own top margin. */
+	withoutCard: boolean
+}) {
 	const { copy, status } = useCopy({ successMessage: "Copied as an AI prompt" })
 	const prompt = () =>
 		formatLogAiPrompt(log, {
@@ -492,7 +503,7 @@ function AiPromptBar({ log, traceHref }: { log: LocalLog; traceHref: string | un
 			logUrl: logPermalink(log),
 		})
 	return (
-		<div className="mx-3 mb-2 flex shrink-0 items-center gap-2">
+		<div className={cn("mx-3 mb-2 flex shrink-0 items-center gap-2", withoutCard && "mt-2")}>
 			<Button
 				variant="outline"
 				size="xs"

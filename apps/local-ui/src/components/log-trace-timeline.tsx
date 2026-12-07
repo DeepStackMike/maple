@@ -12,7 +12,7 @@ import { shortId } from "@maple/ui/lib/ids"
 import { getSeverityColor } from "@maple/ui/lib/severity"
 import { cn } from "@maple/ui/lib/utils"
 import { useLocalTraceDetail } from "../hooks/use-local-trace-detail"
-import { TRACE_LOG_LIMIT, useLocalTraceLogs } from "../hooks/use-local-trace-logs"
+import { TRACE_LOG_LIMIT, traceLogsWindow, useLocalTraceLogs } from "../hooks/use-local-trace-logs"
 import { logKey, type LocalLog } from "../lib/log-shape"
 import { failedWithoutData } from "../lib/query"
 import { timelineLogs, timelineSpans } from "../lib/trace-timeline"
@@ -139,7 +139,11 @@ export function LogTraceTimeline({
 						</span>
 					) : null}
 				</Heading>
-				{logs.isPending ? (
+				{traceLogsWindow(log.timestamp) === null ? (
+					<p className="rounded-md border border-dashed px-2 py-1.5 text-[11px] text-muted-foreground">
+						This log's timestamp doesn't parse, so its trace's logs can't be placed in time.
+					</p>
+				) : logs.isPending ? (
 					<SkeletonList rows={4} gap="1" renderRow={() => <Skeleton className="h-5 w-full" />} />
 				) : failedWithoutData(logs) ? (
 					<p className="rounded-md border border-dashed px-2 py-1.5 text-[11px] text-muted-foreground">

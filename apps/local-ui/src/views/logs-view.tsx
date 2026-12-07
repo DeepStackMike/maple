@@ -63,6 +63,7 @@ import {
 	type TimeBounds,
 } from "../lib/time"
 import {
+	canonicalSeverity,
 	EMPTY_LOG_HISTOGRAM,
 	orderBySeverity,
 	severityColorMap,
@@ -108,6 +109,7 @@ import {
 } from "../components/toolbar"
 import { ErrorState, ListSkeleton } from "../components/view-states"
 import { failedWithoutData } from "../lib/query"
+import { persistEnvironment } from "../lib/environment"
 import { ColumnsPicker, WhereClauseBar } from "../components/logs-explorer-controls"
 import {
 	activeFilterCount as countActiveFilters,
@@ -156,6 +158,11 @@ type StreamInspect = Pick<InspectInputs, "hovering" | "scrolledAway">
  * never clobber each other.
  */
 function setQueryList(key: string, values: ReadonlyArray<string>): void {
+	// Harbr: `env` is also the header's remembered environment (`useEnvironment`
+	// re-inserts it into an `env`-less URL). Remember exactly one selected
+	// environment, else none, as the traces list does for `ns`.
+	if (key === FACET_PARAMS.environment.include)
+		persistEnvironment(values.length === 1 ? values[0] : undefined)
 	const current = parseLocation(window.location.hash.replace(/^#/, ""))
 	const next = new URLSearchParams(current.query)
 	next.delete(key)
@@ -163,8 +170,24 @@ function setQueryList(key: string, values: ReadonlyArray<string>): void {
 	navigate(current.path, next, { replace: true })
 }
 
+/**
+ * Harbr: one facet row per level, whatever spellings the data used (`Error`,
+ * `error`, `ERROR`), counts summed, under the upper-case name the URL carries.
+ */
+function foldSeverityOptions(options: ReadonlyArray<{ name: string; count: number }>) {
+	const counts = new Map<string, number>()
+	for (const option of options) {
+		const level = canonicalSeverity(option.name)
+		counts.set(level, (counts.get(level) ?? 0) + Number(option.count))
+	}
+	return [...counts].map(([name, count]) => ({ name, count }))
+}
+
 /** Removes every value of these params at once, from the live hash. */
 function clearQueryParams(keys: ReadonlyArray<string>): void {
+	// The header remembers one environment and mirrors it back into an `env`-less
+	// URL (`useEnvironment`); clearing `env` here has to forget it too, or it snaps back.
+	if (keys.includes(FACET_PARAMS.environment.include)) persistEnvironment(undefined)
 	const current = parseLocation(window.location.hash.replace(/^#/, ""))
 	const next = new URLSearchParams(current.query)
 	for (const key of keys) next.delete(key)
@@ -320,7 +343,7 @@ export function LogsView() {
 	// The chart above the list reads the same two helpers, which is what makes a
 	// band and the row beside it the same colour and the same position.
 	const severityOptions = useMemo(
-		() => orderBySeverity((severities.data ?? []).map((o) => ({ name: o.name, count: o.count }))),
+		() => orderBySeverity(foldSeverityOptions(severities.data ?? [])),
 		[severities.data],
 	)
 	const severityColors = useMemo(

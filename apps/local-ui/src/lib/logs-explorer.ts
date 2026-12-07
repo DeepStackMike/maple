@@ -30,8 +30,21 @@ export const FILTER_PARAMS: ReadonlyArray<string> = [
 
 /** A repeated param's values, blanks and repeats dropped, in URL order. */
 export function listParam(query: URLSearchParams, key: string): string[] {
-	return [...new Set(query.getAll(key).filter((value) => value !== ""))]
+	// NUL is dropped here (and again before SQL, in `logsExplorerQuery`):
+	// effect-orm 0.5.0's string literal does not escape it.
+	return [
+		...new Set(
+			query
+				.getAll(key)
+				.map((value) => value.replace(/\u0000/g, ""))
+				.filter((value) => value !== ""),
+		),
+	]
 }
+
+/** Severity facet values, upper-cased: `severity=error` and `severity=ERROR` are one level. */
+const upperList = (values: string[] | undefined) =>
+	values === undefined ? undefined : [...new Set(values.map((value) => value.trim().toUpperCase()))]
 
 const orUndefined = (values: string[]) => (values.length > 0 ? values : undefined)
 
@@ -56,8 +69,8 @@ export function explorerStateOf(query: URLSearchParams): ExplorerState {
 		filters: {
 			services: list(FACET_PARAMS.service.include),
 			excludedServices: list(FACET_PARAMS.service.exclude),
-			severities: list(FACET_PARAMS.severity.include),
-			excludedSeverities: list(FACET_PARAMS.severity.exclude),
+			severities: upperList(list(FACET_PARAMS.severity.include)),
+			excludedSeverities: upperList(list(FACET_PARAMS.severity.exclude)),
 			environments: list(FACET_PARAMS.environment.include),
 			excludedEnvironments: list(FACET_PARAMS.environment.exclude),
 			search: query.get("q") || undefined,
@@ -120,14 +133,20 @@ export function pinnedColumnValue(
 	},
 	column: PinnedColumn,
 ): string {
-	return (column.source === "resource" ? log.resourceAttributes : log.logAttributes)[column.key] ?? ""
+	const map = column.source === "resource" ? log.resourceAttributes : log.logAttributes
+	// Own keys only: `columns=toString` must not read `Object.prototype.toString`.
+	return Object.hasOwn(map, column.key) ? (map[column.key] ?? "") : ""
 }
 
 const sanitizeColumns = (values: ReadonlyArray<unknown>): string[] =>
 	[
 		...new Set(
 			values.filter(
-				(value): value is string => typeof value === "string" && value !== "" && value.length <= 200,
+				(value): value is string =>
+					typeof value === "string" &&
+					value.length <= 200 &&
+					!value.includes("\u0000") &&
+					pinnedColumnOf(value).key !== "",
 			),
 		),
 	].slice(0, MAX_PINNED_COLUMNS)

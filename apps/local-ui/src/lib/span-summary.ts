@@ -11,15 +11,20 @@ export interface SummaryField {
 	readonly value: string
 	/** One click copies the value (addresses, ids, statements). */
 	readonly copyable?: boolean
+	/** Shown in place of `value` (a short SHA); the copy is always the full `value`. */
+	readonly display?: string
 	/** Spans both columns of the block's grid. */
 	readonly wide?: boolean
 }
+
+/** A badge's colour: an error, a warning (an HTTP 4xx, a cache miss) or plain information. */
+export type BadgeTone = "error" | "warn" | "info"
 
 export interface SummaryBlock {
 	readonly id: "http" | "database" | "cache" | "platform"
 	readonly title: string
 	/** A short badge beside the title (an HTTP status, a cache result, an error type). */
-	readonly badge?: { readonly value: string; readonly bad: boolean } | undefined
+	readonly badge?: { readonly value: string; readonly tone: BadgeTone } | undefined
 	readonly fields: ReadonlyArray<SummaryField>
 }
 
@@ -86,7 +91,7 @@ export function databaseBlock(attrs: Attrs): SummaryBlock | null {
 	return {
 		id: "database",
 		title: humanizeDbSystem(system),
-		badge: error === null ? undefined : { value: error, bad: true },
+		badge: error === null ? undefined : { value: error, tone: "error" },
 		fields: present([
 			field("Operation", pick(attrs, "db.operation.name", "db.operation")),
 			field("Namespace", pick(attrs, "db.namespace", "db.name")),
@@ -117,7 +122,7 @@ export function cacheBlock(attrs: Attrs): SummaryBlock | null {
 		badge:
 			result === null
 				? undefined
-				: { value: result.toUpperCase(), bad: result.toLowerCase() === "miss" },
+				: { value: result.toUpperCase(), tone: result.toLowerCase() === "miss" ? "warn" : "info" },
 		fields: present([
 			field("Operation", pick(attrs, "cache.operation")),
 			field("Name", pick(attrs, "cache.name"), { copyable: true }),
@@ -138,7 +143,7 @@ export function httpBlock(attrs: Attrs): SummaryBlock | null {
 	return {
 		id: "http",
 		title: method ? `HTTP ${method.toUpperCase()}` : "HTTP",
-		badge: status === null ? undefined : { value: status, bad: Number.isFinite(code) && code >= 500 },
+		badge: status === null ? undefined : { value: status, tone: httpTone(code) },
 		fields: present([
 			field("Route", route, { copyable: true }),
 			field("URL", url, { copyable: true, wide: true }),
@@ -179,8 +184,16 @@ const joined = (...parts: ReadonlyArray<string | null>) => {
 	return kept.length > 0 ? kept.join(" ") : null
 }
 
-const shortSha = (value: string | null) =>
-	value !== null && /^[0-9a-f]{40}$/i.test(value) ? value.slice(0, 12) : value
+/** 5xx an error, 4xx a warning, anything else plain. */
+const httpTone = (code: number): BadgeTone =>
+	!Number.isFinite(code) ? "info" : code >= 500 ? "error" : code >= 400 ? "warn" : "info"
+
+/** A build field: a full SHA shows 12 characters and copies all 40. */
+function shaField(label: string, value: string | null): SummaryField | null {
+	if (value === null) return null
+	if (!/^[0-9a-f]{40}$/i.test(value)) return { label, value, copyable: true }
+	return { label, value, copyable: true, display: value.slice(0, 12) }
+}
 
 /**
  * Where the span ran, from its resource attributes: build, runtime, SDK,
@@ -190,8 +203,8 @@ export function platformBlock(resource: Attrs): SummaryBlock | null {
 	const version = pick(resource, "service.version")
 	const commit = pick(resource, "vcs.ref.head.revision", "deployment.commit_sha")
 	const fields = present([
-		field("Version", shortSha(version), { copyable: true }),
-		commit !== null && commit !== version ? field("Commit", shortSha(commit), { copyable: true }) : null,
+		shaField("Version", version),
+		commit !== null && commit !== version ? shaField("Commit", commit) : null,
 		field("Environment", pick(resource, "deployment.environment.name", "deployment.environment")),
 		field(
 			"Runtime",

@@ -4,7 +4,13 @@
 
 import { CopyableValue } from "@maple/ui/components/attributes"
 import { cn } from "@maple/ui/lib/utils"
-import type { SummaryBlock } from "../lib/span-summary"
+import type { BadgeTone, SummaryBlock } from "../lib/span-summary"
+
+const BADGE_TONE = {
+	error: "border-severity-error/30 bg-severity-error/10 text-severity-error",
+	warn: "border-severity-warn/30 bg-severity-warn/10 text-severity-warn",
+	info: "border-severity-info/30 bg-severity-info/10 text-severity-info",
+} satisfies Record<BadgeTone, string>
 
 export function SpanSummaryBlocks({ blocks }: { blocks: ReadonlyArray<SummaryBlock> }) {
 	if (blocks.length === 0) return null
@@ -23,9 +29,7 @@ export function SpanSummaryBlocks({ blocks }: { blocks: ReadonlyArray<SummaryBlo
 							<span
 								className={cn(
 									"ml-auto shrink-0 rounded border px-1.5 py-px font-mono text-[10px]",
-									block.badge.bad
-										? "border-severity-error/30 bg-severity-error/10 text-severity-error"
-										: "border-severity-info/30 bg-severity-info/10 text-severity-info",
+									BADGE_TONE[block.badge.tone],
 								)}
 							>
 								{block.badge.value}
@@ -50,10 +54,10 @@ export function SpanSummaryBlocks({ blocks }: { blocks: ReadonlyArray<SummaryBlo
 												label={field.label}
 												className="max-w-full truncate"
 											>
-												{field.value}
+												{field.display ?? field.value}
 											</CopyableValue>
 										) : (
-											field.value
+											(field.display ?? field.value)
 										)}
 									</dd>
 								</div>

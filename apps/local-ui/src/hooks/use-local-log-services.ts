@@ -30,13 +30,11 @@ export function compileLocalLogServicesQuery(
 	filters: LogFilters = {},
 	project: ProjectServices = undefined,
 ) {
-	// The service facet's own include and exclude never narrow it, so an
-	// excluded service still lists (unticked) where it can be put back.
-	const { serviceNames, excludedServiceNames, ...options } = logsQueryOptions(
-		withoutFacet(filters, "service"),
-		project,
-	)
-	void excludedServiceNames
+	// The sidebar's own service include and exclude never narrow this facet, so
+	// an excluded service still lists (marked) where it can be put back. The
+	// where clause's service conditions do apply, exactly as the severity and
+	// environment facets keep the clause's conditions on their own dimension.
+	const { serviceNames, ...options } = logsQueryOptions(withoutFacet(filters, "service"), project)
 	return CH.compile(
 		CH.logsBreakdownQuery({
 			groupBy: "service",

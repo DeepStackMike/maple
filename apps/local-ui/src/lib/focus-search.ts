@@ -9,6 +9,8 @@ export interface SlashKeyEvent {
 	readonly altKey: boolean
 	readonly defaultPrevented: boolean
 	readonly isComposing?: boolean
+	/** 229 while an IME is composing, on browsers that do not set `isComposing`. */
+	readonly keyCode?: number
 	readonly target: EventTarget | null
 }
 
@@ -16,6 +18,8 @@ export interface SlashKeyEvent {
 export function isEditableTarget(target: EventTarget | null): boolean {
 	if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false
 	if (target.isContentEditable) return true
+	const role = target.getAttribute("role")
+	if (role === "textbox" || role === "combobox" || role === "searchbox") return true
 	const tag = target.tagName
 	if (tag === "TEXTAREA" || tag === "SELECT") return true
 	if (tag !== "INPUT") return false
@@ -32,6 +36,7 @@ export function isFocusSearchKey(event: SlashKeyEvent): boolean {
 		!event.altKey &&
 		!event.defaultPrevented &&
 		!event.isComposing &&
+		event.keyCode !== 229 &&
 		!isEditableTarget(event.target)
 	)
 }
@@ -74,5 +79,9 @@ export function findPageSearch(root: ParentNode): HTMLInputElement | null {
 
 /** True while a dialog, sheet or popover is open: `/` belongs to it, not the page behind. */
 export function hasOpenDialog(doc: Document): boolean {
-	return doc.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+	return (
+		doc.querySelector(
+			'[role="dialog"], [role="alertdialog"], [data-slot$="popup"][data-open], [data-open][role="menu"], [data-open][role="listbox"]',
+		) !== null
+	)
 }

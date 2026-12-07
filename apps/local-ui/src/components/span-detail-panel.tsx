@@ -167,7 +167,9 @@ export function SpanDetailPanel({
 		() => spanSummaryBlocks(spanAttributes, resourceAttributes),
 		[spanAttributes, resourceAttributes],
 	)
-	const selfTimeMs = span.children.length > 0 ? calculateSelfTime(span, span.children) : null
+	// A missing (placeholder) span has no timing of its own to subtract from.
+	const selfTimeMs =
+		span.children.length > 0 && !span.isMissing ? calculateSelfTime(span, span.children) : null
 	const traceShare = totalDurationMs > 0 && !span.isMissing ? span.durationMs / totalDurationMs : null
 	const tableAttributes = withoutKeys(spanAttributes, [
 		...(exception?.consumedKeys ?? []),
@@ -220,7 +222,7 @@ export function SpanDetailPanel({
 			    tab body into a scroll box of its own. */}
 			<ScrollArea className="min-h-0 flex-1">
 				{/* Summary stats */}
-				<div className="flex shrink-0 items-center gap-4 border-b px-3 py-1.5 text-xs">
+				<div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-1.5 text-xs">
 					<div className="flex items-center gap-1.5">
 						<ClockIcon size={12} className="text-muted-foreground" />
 						<span className="font-mono">
@@ -231,14 +233,14 @@ export function SpanDetailPanel({
 					</div>
 					{selfTimeMs !== null && (
 						<span
-							className="font-mono text-muted-foreground"
+							className="font-mono whitespace-nowrap text-muted-foreground"
 							title="Time not spent in child spans"
 						>
 							self <span className="text-foreground">{formatDuration(selfTimeMs)}</span>
 						</span>
 					)}
 					{traceShare !== null && (
-						<span className="font-mono text-muted-foreground">
+						<span className="font-mono whitespace-nowrap text-muted-foreground">
 							{formatPercent(traceShare, { floor: 0.001 })} of trace
 						</span>
 					)}

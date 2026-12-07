@@ -248,6 +248,10 @@ export function useLocalLogSeverities(filters: LogFilters, bounds: TimeBounds, s
 				CH.logsBreakdownQuery({
 					groupBy: "severity",
 					limit: 20,
+					// Harbr: an exact raw scan, as the service and environment facets read
+					// (and as `harbrLogsExplorerSampleQueries` tests): the hourly splice's
+					// interior could offer a level with no row in the exact window.
+					source: "raw",
 					...options,
 				}),
 				localParams(bounds),

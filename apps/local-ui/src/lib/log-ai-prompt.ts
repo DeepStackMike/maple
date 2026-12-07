@@ -6,6 +6,7 @@
 // attributes that usually matter and the stack.
 
 import { parseStackTrace } from "./stack-trace"
+import { REDACTED, redactAttribute, scrubText } from "./redact"
 
 export interface AiPromptLog {
 	readonly timestamp: string
@@ -62,6 +63,8 @@ const STATED_KEYS = new Set([
 
 /** Longest attribute value quoted inline; a payload past this is cut with a marker. */
 const MAX_VALUE = 500
+/** Longest value quoted for an attribute outside the allowlist. */
+const MAX_OTHER_VALUE = 120
 /** Longest stack quoted; past this it is cut with a marker. */
 const MAX_STACK = 8000
 
@@ -124,8 +127,11 @@ export function formatLogAiPrompt(
 ): string {
 	const attrs = log.logAttributes
 	const resource = log.resourceAttributes
-	const message = firstOf(attrs, "exception.message", "error.message") ?? log.body
-	const stack = firstOf(attrs, "exception.stacktrace", "error.stack", "exception.stack")
+	// Everything free-form is scrubbed (lib/redact.ts) before it can reach the clipboard.
+	const message = scrubText(firstOf(attrs, "exception.message", "error.message") ?? log.body)
+	const body = scrubText(log.body)
+	const rawStack = firstOf(attrs, "exception.stacktrace", "error.stack", "exception.stack")
+	const stack = rawStack === undefined ? undefined : scrubText(rawStack)
 	const type =
 		firstOf(attrs, "exception.type", "error.type") ??
 		(stack ? parseStackTrace(stack).header?.type : undefined)
@@ -145,7 +151,7 @@ export function formatLogAiPrompt(
 		runtime ? `- **Runtime:** ${inline(runtime)}` : "",
 		`- **Time (UTC):** ${inline(log.timestamp)}`,
 		`- **Severity:** ${inline(log.severityText || "unknown")}`,
-		type ? `- **Exception type:** ${inline(type)}` : "",
+		type ? `- **Exception type:** ${inline(scrubText(type))}` : "",
 		log.traceId ? `- **Trace ID:** ${inline(log.traceId)}` : "",
 		log.spanId ? `- **Span ID:** ${inline(log.spanId)}` : "",
 		options.traceUrl ? `- **Trace:** ${options.traceUrl}` : "",
@@ -165,9 +171,10 @@ export function formatLogAiPrompt(
 		)
 			continue
 		quoted.add(key)
-		attributeLines.push(`- ${inline(key)}: ${inline(clip(value, MAX_VALUE))}`)
+		attributeLines.push(`- ${inline(key)}: ${inline(clip(redactAttribute(key, value), MAX_VALUE))}`)
 	}
-	// The rest of the log's own attributes, briefly: what the instrumentation thought worth sending.
+	// The rest of the log's own attributes, briefly, each value redacted: a
+	// secret-named key loses its value, and URLs and token shapes are masked.
 	const others = Object.entries(attrs)
 		.filter(
 			([key, value]) =>
@@ -176,7 +183,7 @@ export function formatLogAiPrompt(
 		.sort(([a], [b]) => a.localeCompare(b))
 		.slice(0, 20)
 	for (const [key, value] of others)
-		attributeLines.push(`- ${inline(key)}: ${inline(clip(value, MAX_VALUE))}`)
+		attributeLines.push(`- ${inline(key)}: ${inline(clip(redactAttribute(key, value), MAX_OTHER_VALUE))}`)
 
 	const sections = [
 		`## Error in ${log.serviceName}`,
@@ -187,9 +194,8 @@ export function formatLogAiPrompt(
 		stack
 			? `### Stack trace\n\n${block(clip(stack, MAX_STACK))}`
 			: "### Stack trace\n\n(none recorded on this log)",
-		message !== log.body && log.body.trim() !== ""
-			? `### Log body\n\n${block(clip(log.body, MAX_STACK))}`
-			: "",
+		message !== body && body.trim() !== "" ? `### Log body\n\n${block(clip(body, MAX_STACK))}` : "",
+		`_Values that looked like credentials were replaced with ${REDACTED}._`,
 		"What is causing this, and what change would fix it? If you need more context (the trace's other spans, nearby logs), say which.",
 	].filter((section) => section !== "")
 

@@ -51,7 +51,8 @@ export function timelineSpans(
 	}
 	walk(roots)
 	const spans = flat.slice(0, limit).map((span): TimelineSpan => {
-		const offsetMs = Number.isFinite(start) ? spanStartMs(span) - start : 0
+		// The skew `adjustClockSkew` shifted the span by, as `span-tree.ts` reads positions.
+		const offsetMs = Number.isFinite(start) ? spanStartMs(span) + (span.clockSkewMs ?? 0) - start : 0
 		const leftPct = Math.min(Math.max((offsetMs / total) * 100, 0), 100)
 		return {
 			spanId: span.spanId,

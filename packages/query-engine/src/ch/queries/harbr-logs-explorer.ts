@@ -21,7 +21,7 @@
 
 import { Schema } from "effect"
 import { compileUnsafe } from "@maple-dev/effect-orm/clickhouse"
-import type { AttributeFilter } from "@maple/domain/query-engine"
+import type { AttributeFilter, AttributeFilterLeaf } from "@maple/domain/query-engine"
 import { parseWhereClause, normalizeKey, type ParsedClause } from "@maple/domain/where-clause"
 import { CHNumber } from "../schema"
 import { logsBreakdownQuery, logsListQuery, logsTimeseriesQuery, type LogsListOpts } from "./logs"
@@ -87,7 +87,15 @@ const REFUSED_KEYS: ReadonlyMap<string, string> = new Map([
 /**
  * Prefixes of OpenTelemetry resource attributes. A bare key starting with one
  * reads `ResourceAttributes`; every other bare key reads `LogAttributes`.
- * `resource.` and `attr.` / `log.` force the map explicitly.
+ * `resource.` and `attr.` / `attributes.` force the map explicitly.
+ *
+ * Checked against production (every log key over 30 days, 2026-12-07): the
+ * resource map holds `service.*`, `process.*`, `deployment.*`, `telemetry.*`,
+ * `host.*`, `vcs.*` and `maple.sdk.type`; the log map holds everything else,
+ * `browser.web_vital.*` (the browser SDK's log events) and `log.*`
+ * (`log.source`, `log.method`) included. So `browser.` routes to the resource
+ * map only for the OTel browser *resource* keys, and `log.` is a key, not a
+ * map prefix.
  */
 const RESOURCE_PREFIXES = [
 	"service.",
@@ -102,8 +110,11 @@ const RESOURCE_PREFIXES = [
 	"vcs.",
 	"faas.",
 	"device.",
-	"browser.",
+	"maple.sdk.",
 ]
+
+/** The OTel browser resource attributes; every other `browser.*` key is a log attribute. */
+const RESOURCE_KEYS = new Set(["browser.brands", "browser.language", "browser.mobile", "browser.platform"])
 
 type AttributeMap = "log" | "resource"
 
@@ -121,7 +132,8 @@ function routeAttributeKey(rawKey: string): { map: AttributeMap; key: string } {
 	for (const [prefix, map] of EXPLICIT_PREFIXES) {
 		if (lower.startsWith(prefix)) return { map, key: rawKey.slice(prefix.length) }
 	}
-	const isResource = RESOURCE_PREFIXES.some((prefix) => lower.startsWith(prefix))
+	const isResource =
+		RESOURCE_KEYS.has(lower) || RESOURCE_PREFIXES.some((prefix) => lower.startsWith(prefix))
 	return { map: isResource ? "resource" : "log", key: rawKey }
 }
 
@@ -130,7 +142,6 @@ const EXPLICIT_PREFIXES = [
 	["resource.", "resource"],
 	["attr.", "log"],
 	["attributes.", "log"],
-	["log.", "log"],
 ] as const
 
 const NUMERIC_MODES = { ">": "gt", ">=": "gte", "<": "lt", "<=": "lte" } as const
@@ -200,6 +211,29 @@ const intersect = (
  * cannot be applied: a filter that silently drops half of what was typed
  * shows a list that looks filtered and is not.
  */
+/**
+ * The text from an opening quote that is never closed, else `null`. The
+ * grammar reads a bare `"foo` after `contains` as a value starting with a
+ * quote; a typo like that should be refused, not matched literally.
+ */
+function unclosedQuote(input: string): string | null {
+	let quote: string | null = null
+	let start = 0
+	for (let i = 0; i < input.length; i++) {
+		const char = input[i]
+		if (quote !== null) {
+			if (char === quote) quote = null
+		} else if (char === '"' || char === "'") {
+			quote = char
+			start = i
+		}
+	}
+	return quote === null ? null : input.slice(start, start + 40)
+}
+
+/** The input with quoted values blanked, so punctuation inside a value is not read as syntax. */
+const stripQuoted = (input: string) => input.replace(/"[^"]*"|'[^']*'/g, '""')
+
 export function compileLogsWhereClause(text: string | undefined): LogsWhereClauseResult {
 	const input = (text ?? "").trim()
 	if (input === "") return { ok: true, clause: EMPTY_WHERE_CLAUSE }
@@ -207,6 +241,11 @@ export function compileLogsWhereClause(text: string | undefined): LogsWhereClaus
 		return { ok: false, error: `The clause is longer than ${MAX_WHERE_CLAUSE_LENGTH} characters.` }
 	if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input))
 		return { ok: false, error: "The clause contains a control character." }
+
+	const unclosed = unclosedQuote(input)
+	if (unclosed !== null) return { ok: false, error: `Unclosed quote in “${unclosed}”.` }
+	if (/\(\s*\)/.test(stripQuoted(input)))
+		return { ok: false, error: "An empty group “()” has no condition in it." }
 
 	const parsed = parseWhereClause(input, { orGroups: true })
 	const warning = parsed.warnings[0]
@@ -219,7 +258,8 @@ export function compileLogsWhereClause(text: string | undefined): LogsWhereClaus
 				: `Can't read “${warning.clause}”. Write key op value, e.g. http.status_code >= 500 and service = reef-api.`,
 		}
 	}
-	if (parsed.clauses.length + parsed.groups.length > MAX_WHERE_CLAUSE_PARTS)
+	const leafCount = parsed.clauses.length + parsed.groups.reduce((n, group) => n + group.length, 0)
+	if (leafCount > MAX_WHERE_CLAUSE_PARTS)
 		return { ok: false, error: `At most ${MAX_WHERE_CLAUSE_PARTS} conditions.` }
 
 	let services: ReadonlyArray<string> | undefined
@@ -294,7 +334,7 @@ export function compileLogsWhereClause(text: string | undefined): LogsWhereClaus
 		if (failed && "error" in failed) return { ok: false, error: failed.error }
 		const ok = leaves as ReadonlyArray<{ map: AttributeMap; filter: AttributeFilter }>
 		const [head, ...tail] = ok
-		if (head === undefined) continue
+		if (head === undefined) return { ok: false, error: "An empty group “()” has no condition in it." }
 		const map = head.map
 		if (!tail.every((leaf) => leaf.map === map))
 			return {
@@ -388,13 +428,54 @@ function includes(
 	)
 }
 
+/** NUL out of a value: effect-orm 0.5.0's string literal does not escape it. */
+const noNul = (value: string) => value.replace(/\u0000/g, "")
+const listNoNul = (values: ReadonlyArray<string> | undefined) =>
+	values?.map(noNul).filter((value) => value !== "")
+const leafNoNul = (leaf: AttributeFilterLeaf): AttributeFilterLeaf => ({
+	...leaf,
+	key: noNul(leaf.key),
+	value: leaf.value === undefined ? undefined : noNul(leaf.value),
+	values: leaf.values?.map(noNul),
+})
+
+const filterNoNul = (filter: AttributeFilter): AttributeFilter => ({
+	...filter,
+	...leafNoNul(filter),
+	or: filter.or?.map(leafNoNul),
+})
+
+const filtersNoNul = (filters: ReadonlyArray<AttributeFilter> | undefined) => filters?.map(filterNoNul)
+
+/**
+ * Every string the page hands over with its NUL bytes removed. Facet values,
+ * `q` and `attrs` come straight from the URL, where `%00` decodes to one; the
+ * clause is refused at compile time if it holds a control character.
+ */
+function withoutNul(input: LogsExplorerInput): LogsExplorerInput {
+	return {
+		...input,
+		project: input.project,
+		services: listNoNul(input.services),
+		excludedServices: listNoNul(input.excludedServices),
+		severities: listNoNul(input.severities),
+		excludedSeverities: listNoNul(input.excludedSeverities),
+		environments: listNoNul(input.environments),
+		excludedEnvironments: listNoNul(input.excludedEnvironments),
+		search: input.search === undefined ? undefined : noNul(input.search),
+		attributeFilters: filtersNoNul(input.attributeFilters),
+		resourceAttributeFilters: filtersNoNul(input.resourceAttributeFilters),
+	}
+}
+
 /**
  * The builders' options for the page's filters. Includes from the project,
  * the facets and the clause intersect (each is an AND of the others); excludes
  * add up. A severity is widened to every spelling of its level on both sides,
  * as upstream's scalar `severity` is.
  */
-export function logsExplorerQuery(input: LogsExplorerInput): LogsExplorerQuery {
+export function logsExplorerQuery(raw: LogsExplorerInput): LogsExplorerQuery {
+	const input = withoutNul(raw)
 	const clause = input.clause ?? EMPTY_WHERE_CLAUSE
 	const services = includes(input.project, nonEmpty(input.services), clause.services)
 	const severities = includes(spellings(nonEmpty(input.severities)), spellings(clause.severities))
@@ -464,12 +545,15 @@ export interface LogsExplorerSample {
 	readonly endTime?: string
 	/** A where clause the sample statements carry; it must compile. */
 	readonly whereClause?: string
+	/** The trace the trace-timeline statement reads. */
+	readonly traceId?: string
 }
 
 /**
  * Every statement the Logs page sends with the explorer's filters set: the
  * list (first page and a keyset page), the volume histogram on both its raw
- * and hourly routes, and the three facets. Compiled with the exclusions, a
+ * and hourly routes, the three facets (all raw scans, as the hooks send them)
+ * and the log sheet's trace timeline. Compiled with the exclusions, a
  * where clause and an attribute `OR` group, so a Maple upgrade that breaks any
  * of those shapes fails the test instead of the page.
  */
@@ -535,6 +619,19 @@ export function harbrLogsExplorerSampleQueries(
 				{ ...params, bucketSeconds: 3600 },
 			),
 			LogsHistogramRow,
+		],
+		[
+			// The log sheet's trace timeline: one trace's logs, oldest first, within an hour of the log.
+			"logs.trace-timeline",
+			compileUnsafe(
+				logsListQuery({
+					traceId: sample.traceId ?? "0af7651916cd43dd8448eb211c80319c",
+					limit: 200,
+					order: "asc",
+				}),
+				params,
+			),
+			LogsListRow,
 		],
 		["logs.facet.service", compileUnsafe(facets("service"), params), LogsFacetRow],
 		["logs.facet.severity", compileUnsafe(facets("severity"), params), LogsFacetRow],

@@ -44,6 +44,15 @@ describe("timelineSpans", () => {
 	})
 })
 
+describe("timelineSpans clock skew", () => {
+	it("shifts a span by its clockSkewMs", () => {
+		const child = { ...node("child", "2026-12-07T12:00:00.100Z", 100, [], 1), clockSkewMs: 400 }
+		const root = node("root", "2026-12-07T12:00:00.000Z", 1000, [child])
+		const { spans } = timelineSpans([root], "2026-12-07T12:00:00.000Z", 1000)
+		expect(spans[1]?.offsetMs).toBe(500)
+	})
+})
+
 describe("timelineLogs", () => {
 	it("offsets logs from the trace start and marks span changes", () => {
 		const logs = [

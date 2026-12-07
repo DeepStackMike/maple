@@ -125,10 +125,65 @@ describe("compileLogsWhereClause", () => {
 	})
 
 	it("refuses keys outside the grammar's character set, so a key never carries SQL", () => {
-		expect(errorOf("a'b = 1")).toMatch(/Can't read/)
+		expect(errorOf("a'b = 1")).toMatch(/Unclosed quote|Can't read/)
 		expect(errorOf("a) OR 1=1 -- = 1")).toMatch(/Can't read/)
 		expect(errorOf("`x` = 1")).toMatch(/Can't read/)
 		expect(errorOf("resource. = 1")).toMatch(/does not name an attribute/)
+	})
+})
+
+describe("compileLogsWhereClause: review fixes", () => {
+	it("routes keys as production stores them", () => {
+		const clause = clauseOf(
+			"browser.web_vital.name = lcp AND log.source = console AND browser.language = en AND maple.sdk.type = browser AND maple.log.source exists",
+		)
+		expect(clause.attributeFilters).toEqual([
+			{ key: "browser.web_vital.name", value: "lcp", mode: "equals" },
+			{ key: "log.source", value: "console", mode: "equals" },
+			{ key: "maple.log.source", mode: "exists" },
+		])
+		expect(clause.resourceAttributeFilters).toEqual([
+			{ key: "browser.language", value: "en", mode: "equals" },
+			{ key: "maple.sdk.type", value: "browser", mode: "equals" },
+		])
+	})
+
+	it("refuses an empty group", () => {
+		expect(errorOf("()")).toMatch(/empty group/)
+		expect(errorOf("a = 1 AND ( )")).toMatch(/empty group/)
+		expect(clauseOf('a = "()"').attributeFilters).toEqual([{ key: "a", value: "()", mode: "equals" }])
+	})
+
+	it("counts every OR branch against the limit", () => {
+		const branches = Array.from({ length: 25 }, (_, i) => `k${i} = 1`).join(" OR ")
+		expect(errorOf(`(${branches})`)).toMatch(/At most/)
+	})
+
+	it("refuses an unclosed quote after contains", () => {
+		expect(errorOf('body.x contains "foo')).toMatch(/Unclosed quote/)
+		expect(errorOf("a !contains 'foo")).toMatch(/Unclosed quote/)
+		expect(clauseOf(`a contains "it's"`).attributeFilters).toEqual([
+			{ key: "a", value: "it's", mode: "contains" },
+		])
+	})
+})
+
+describe("logsExplorerQuery strips NUL from URL values", () => {
+	it("cleans facets, search and attribute filters before SQL", () => {
+		const { options } = logsExplorerQuery({
+			services: ["a\u0000b"],
+			excludedServices: ["\u0000"],
+			environments: ["prod\u0000"],
+			search: "x\u0000y",
+			attributeFilters: [{ key: "k\u0000", value: "v\u0000", mode: "equals" }],
+		})
+		expect(options.serviceNames).toEqual(["ab"])
+		expect(options.excludedServiceNames).toBeUndefined()
+		expect(options.environments).toEqual(["prod"])
+		expect(options.search).toBe("xy")
+		expect(options.attributeFilters?.[0]).toMatchObject({ key: "k", value: "v" })
+		const sql = compileUnsafe(logsListQuery({ limit: 1, ...options }), params).sql
+		expect(sql).not.toContain("\u0000")
 	})
 })
 
@@ -240,6 +295,7 @@ describe("harbrLogsExplorerSampleQueries", () => {
 			"logs.list.page",
 			"logs.histogram.raw",
 			"logs.histogram.hourly",
+			"logs.trace-timeline",
 			"logs.facet.service",
 			"logs.facet.severity",
 			"logs.facet.environment",
@@ -249,7 +305,7 @@ describe("harbrLogsExplorerSampleQueries", () => {
 			expect(sql).not.toMatch(/\bSETTINGS\b/)
 			expect(sql).not.toMatch(/\b(file|url|format|remote|s3|input)\s*\(/i)
 			expect(sql).not.toMatch(/;\s*\S/)
-			expect(sql).toContain("NOT IN ('git-smoke-api')")
+			if (!sql.includes("TraceId = ")) expect(sql).toContain("NOT IN ('git-smoke-api')")
 		}
 		expect(samples[2]!.sql).not.toContain("logs_aggregates_hourly")
 		expect(samples[3]!.sql).toContain("logs_aggregates_hourly")

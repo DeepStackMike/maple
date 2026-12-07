@@ -4,6 +4,10 @@ import { useLocalEnvironments } from "../hooks/use-local-environments"
 import { useEnvironment } from "../hooks/use-environment"
 import { useNamespace } from "../hooks/use-namespace"
 import { ALL_ENVIRONMENTS_LABEL, environmentLabel } from "../lib/environment"
+import { useQueryParams } from "../lib/router"
+
+/** The select's value while the URL names several environments. */
+const MULTIPLE = "__several__"
 
 /**
  * The deployment-environment selector, in the header beside the project one.
@@ -26,13 +30,18 @@ export function EnvironmentSelect() {
 	const [namespace] = useNamespace()
 	const environments = useLocalEnvironments(namespace)
 	const [environment, setEnvironment] = useEnvironment()
+	// Harbr: the Logs facet can include several environments (`env` repeated);
+	// the header then names how many rather than pretending to be the first.
+	const [query] = useQueryParams()
+	const selected = [...new Set(query.getAll("env").filter(Boolean))]
+	const multiple = selected.length > 1
 
 	const options = environments.data ?? []
 	// A selected environment that has gone quiet is still selected — it has to
 	// stay listed, or the control would read "All environments" while the views
 	// below it were filtered to something the reader can no longer see.
 	const missingSelection = environment !== undefined && !options.includes(environment)
-	if (options.length < 2 && !missingSelection) return null
+	if (options.length < 2 && !missingSelection && !multiple) return null
 
 	return (
 		<span className="flex items-center gap-1.5" title="Filter every view by deployment.environment">
@@ -40,11 +49,17 @@ export function EnvironmentSelect() {
 			<NativeSelect
 				size="sm"
 				aria-label="Environment"
-				value={environment ?? ""}
+				value={multiple ? MULTIPLE : (environment ?? "")}
+				title={multiple ? selected.join(", ") : undefined}
 				onChange={(event) => setEnvironment(event.target.value || undefined)}
 			>
 				<NativeSelectOption value="">{ALL_ENVIRONMENTS_LABEL}</NativeSelectOption>
-				{missingSelection ? (
+				{multiple ? (
+					<NativeSelectOption value={MULTIPLE} disabled>
+						{selected.length} environments
+					</NativeSelectOption>
+				) : null}
+				{missingSelection && !multiple ? (
 					<NativeSelectOption value={environment}>
 						{environmentLabel(environment)}
 					</NativeSelectOption>

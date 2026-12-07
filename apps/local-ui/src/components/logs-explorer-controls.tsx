@@ -98,7 +98,7 @@ export function WhereClauseBar({
 						shownError && "border-destructive/60",
 					)}
 				/>
-				{value !== "" ? (
+				{value !== "" || draft !== "" ? (
 					<Button
 						type="button"
 						variant="ghost"

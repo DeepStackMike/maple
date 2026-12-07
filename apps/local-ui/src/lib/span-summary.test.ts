@@ -20,13 +20,24 @@ describe("span summary blocks", () => {
 			"http.response.body.size": "2048",
 		})
 		expect(block?.title).toBe("HTTP GET")
-		expect(block?.badge).toEqual({ value: "503", bad: true })
+		expect(block?.badge).toEqual({ value: "503", tone: "error" })
 		expect(block?.fields.map((f) => [f.label, f.value])).toEqual([
 			["Route", "/api/me"],
 			["Path", "/api/me"],
 			["Server", "api.reef:443"],
 			["Response size", "2.0 KB"],
 		])
+	})
+
+	it("tones HTTP 4xx as a warning", () => {
+		expect(httpBlock({ "http.response.status_code": "404" })?.badge).toEqual({
+			value: "404",
+			tone: "warn",
+		})
+		expect(httpBlock({ "http.response.status_code": "200" })?.badge).toEqual({
+			value: "200",
+			tone: "info",
+		})
 	})
 
 	it("reads a database span as upstream's adapter does", () => {
@@ -40,7 +51,7 @@ describe("span summary blocks", () => {
 			"error.type": "57014",
 		})
 		expect(block?.title).toBe("PostgreSQL")
-		expect(block?.badge).toEqual({ value: "57014", bad: true })
+		expect(block?.badge).toEqual({ value: "57014", tone: "error" })
 		expect(block?.fields.find((f) => f.label === "Server")).toEqual({
 			label: "Server",
 			value: "db:5432",
@@ -54,7 +65,7 @@ describe("span summary blocks", () => {
 			cacheBlock({ "cache.system": "redis", "cache.result": "miss", "cache.name": "users" }),
 		).toMatchObject({
 			title: "Cache · redis",
-			badge: { value: "MISS", bad: true },
+			badge: { value: "MISS", tone: "warn" },
 		})
 		expect(cacheBlock({})).toBeNull()
 	})
@@ -74,7 +85,7 @@ describe("span summary blocks", () => {
 			"cloud.provider": "hetzner",
 		})
 		expect(block?.fields.map((f) => [f.label, f.value])).toEqual([
-			["Version", "b0eb03e73a9c"],
+			["Version", sha],
 			["Environment", "production"],
 			["Runtime", "bun 1.3.14"],
 			["SDK", "opentelemetry 1.30.0"],
@@ -82,6 +93,7 @@ describe("span summary blocks", () => {
 			["Container", "abc"],
 			["Cloud", "hetzner"],
 		])
+		expect(block?.fields[0]?.display).toBe("b0eb03e73a9c")
 		expect(platformBlock({ "service.name": "x" })).toBeNull()
 	})
 

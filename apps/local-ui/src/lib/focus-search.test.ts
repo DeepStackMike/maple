@@ -23,5 +23,6 @@ describe("isFocusSearchKey", () => {
 		expect(isFocusSearchKey(key({ altKey: true }))).toBe(false)
 		expect(isFocusSearchKey(key({ defaultPrevented: true }))).toBe(false)
 		expect(isFocusSearchKey(key({ isComposing: true }))).toBe(false)
+		expect(isFocusSearchKey(key({ keyCode: 229 }))).toBe(false)
 	})
 })
