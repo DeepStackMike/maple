@@ -117,8 +117,11 @@ describe("sortItems and groupItems", () => {
 	})
 
 	it("puts the most recently triaged first, then the never-triaged newest first", () => {
-		const triagedAt: Record<string, string> = { c: "2026-12-01T16:55:00.000Z", d: "2026-12-01T16:57:00.000Z" }
-		const sorted = sortItems(reports, "triaged", (r) => r.at, (r) => triagedAt[keys([r])])
+		const triagedAt = new Map([
+			["c", "2026-12-01T16:55:00.000Z"],
+			["d", "2026-12-01T16:57:00.000Z"],
+		])
+		const sorted = sortItems(reports, "triaged", (r) => r.at, (r) => triagedAt.get(keys([r])))
 		expect(keys(sorted)).toBe("dcab")
 	})
 
