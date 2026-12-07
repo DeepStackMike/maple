@@ -7,6 +7,7 @@ import {
 	callSubject,
 	dimensionLabel,
 	filterValue,
+	isPicked,
 	parseAiFilters,
 	parseAiKind,
 	parseAiView,
@@ -15,6 +16,7 @@ import {
 	toggleFilter,
 	tokenBreakdownText,
 	traceHref,
+	uniqueRows,
 	type AiCall,
 } from "./ai-page"
 import { parseClickHouseDateTime } from "./time"
@@ -67,6 +69,14 @@ describe("AI page URL state", () => {
 		expect(filterValue("")).toBe(AI_NONE)
 		expect(toggleFilter(undefined, "")).toBe(AI_NONE)
 		expect(toggleFilter(AI_NONE, "")).toBeNull()
+	})
+
+	it("matches the picked row by its filter value, (none) as the empty row", () => {
+		expect(isPicked(undefined, "")).toBe(false)
+		expect(isPicked(AI_NONE, "")).toBe(true)
+		expect(isPicked("Coral", "Coral")).toBe(true)
+		// A real agent named like the label of the empty row is not the empty row.
+		expect(isPicked(AI_NONE, "(no agent)")).toBe(false)
 	})
 
 	it("labels the empty value by what is missing", () => {
@@ -143,6 +153,11 @@ describe("AI page calls", () => {
 	it("splits a page fetched one row long", () => {
 		expect(splitPage([1, 2, 3], 2)).toEqual({ rows: [1, 2], hasMore: true })
 		expect(splitPage([1, 2], 2)).toEqual({ rows: [1, 2], hasMore: false })
+	})
+
+	it("flattens pages with each key once", () => {
+		const pages = [{ rows: [{ id: "a" }, { id: "b" }] }, { rows: [{ id: "b" }, { id: "c" }] }]
+		expect(uniqueRows(pages, (row) => row.id).map((row) => row.id)).toEqual(["a", "b", "c"])
 	})
 
 	it("reads Maple's nanosecond timestamps as UTC", () => {

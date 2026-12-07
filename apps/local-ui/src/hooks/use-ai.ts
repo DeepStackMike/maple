@@ -5,7 +5,7 @@
 // for the header's project to resolve, so a page never flashes another
 // project's calls.
 
-import { skipToken, useInfiniteQuery, useQuery, type QueryKey } from "@tanstack/react-query"
+import { useInfiniteQuery, useQuery, type QueryKey } from "@tanstack/react-query"
 import { Effect, Schema } from "effect"
 import { runLocalQuery } from "@maple/query-engine/local"
 import {
@@ -19,7 +19,9 @@ import {
 	type AiCallRow,
 	type AiQuery,
 	type AiScope,
+	type AiSessionCursor,
 	type AiSessionRow,
+	type AiSessionSpans,
 } from "@maple/query-engine/ch/harbr-ai"
 import { AI_PAGE_SIZE, splitPage, type AiFilters } from "../lib/ai-page"
 import { localApiBase } from "../lib/constants"
@@ -114,35 +116,71 @@ export function useAiCalls(ctx: AiContext, kind: AiCallKind, search: string) {
 
 interface SessionsPage {
 	readonly rows: ReadonlyArray<AiSessionRow>
-	readonly nextOffset: number | undefined
+	readonly next: AiSessionCursor | undefined
 }
 
-/** Sessions most recently active first, a page at a time. */
+/** Sessions most recently active first, a page at a time (keyset on last activity, session id). */
 export function useAiSessions(ctx: AiContext, search: string) {
 	return useInfiniteQuery({
 		...windowed(["local", "ai", "sessions", ...keyOf(ctx), search, boundsKey(ctx.bounds)]),
-		initialPageParam: 0,
+		initialPageParam: noCursor<AiSessionCursor>(),
 		placeholderData: scopedPlaceholder(ctx.project),
-		getNextPageParam: (last: SessionsPage) => last.nextOffset,
-		queryFn: scopedQueryFn<SessionsPage, QueryKey, number>(ctx.project, async ({ pageParam, signal }) => {
-			const fetched = await runAiQuery(
-				aiSessionsQuery(aiScope(ctx), { search, offset: pageParam, limit: AI_PAGE_SIZE + 1 }),
-				signal,
-			)
-			const { rows, hasMore } = splitPage(fetched)
-			return { rows, nextOffset: hasMore ? pageParam + AI_PAGE_SIZE : undefined }
-		}),
+		getNextPageParam: (last: SessionsPage) => last.next,
+		queryFn: scopedQueryFn<SessionsPage, QueryKey, AiSessionCursor | undefined>(
+			ctx.project,
+			async ({ pageParam, signal }) => {
+				const fetched = await runAiQuery(
+					aiSessionsQuery(aiScope(ctx), { search, cursor: pageParam, limit: AI_PAGE_SIZE + 1 }),
+					signal,
+				)
+				const { rows, hasMore } = splitPage(fetched)
+				const last = rows.at(-1)
+				return {
+					rows,
+					next:
+						hasMore && last
+							? { lastTimestampMs: last.lastTimestampMs, sessionId: last.sessionId }
+							: undefined,
+				}
+			},
+		),
 	})
 }
 
-/** One session's LLM and tool calls in order, over the page's window. */
-export function useAiSessionCalls(bounds: TimeBounds, sessionId: string | undefined) {
+/** Rows one session shows at most; one more is fetched to know it was cut. */
+export const AI_SESSION_SPAN_LIMIT = 500
+
+/**
+ * One session's spans in order (its LLM and tool calls, or every AI span),
+ * under the header's window, environment and project.
+ */
+export function useAiSessionCalls(ctx: AiContext, sessionId: string, spans: AiSessionSpans, enabled = true) {
 	return useQuery({
-		...windowed(["local", "ai", "session-calls", sessionId ?? null, boundsKey(bounds)]),
+		...windowed([
+			"local",
+			"ai",
+			"session-calls",
+			ctx.environment ?? null,
+			projectKey(ctx.project),
+			sessionId,
+			spans,
+			boundsKey(ctx.bounds),
+		]),
 		placeholderData: undefined,
-		queryFn:
-			sessionId !== undefined
-				? ({ signal }) => runAiQuery(aiSessionCallsQuery(bounds, sessionId), signal)
-				: skipToken,
+		queryFn: scopedQueryFn(
+			ctx.project,
+			enabled &&
+				(async ({ signal }) => {
+					const fetched = await runAiQuery(
+						aiSessionCallsQuery(aiScope(ctx), sessionId, {
+							spans,
+							limit: AI_SESSION_SPAN_LIMIT + 1,
+						}),
+						signal,
+					)
+					const { rows, hasMore } = splitPage(fetched, AI_SESSION_SPAN_LIMIT)
+					return { rows, truncated: hasMore }
+				}),
+		),
 	})
 }

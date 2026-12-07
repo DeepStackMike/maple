@@ -28,14 +28,20 @@ describe("harbr AI page", () => {
 		const queries = harbrAiSampleQueries()
 		expect(queries.map((q) => q.name)).toEqual([
 			"aiSummary",
+			"aiSummary.filtered",
 			"aiBreakdown.service",
 			"aiBreakdown.agent",
 			"aiBreakdown.model",
-			"aiCalls",
-			"aiCalls",
+			"aiCalls.llm",
+			"aiCalls.tool",
+			"aiCalls.all.filtered.searchCursor",
 			"aiSessions",
+			"aiSessions.filtered.searchCursor",
 			"aiSessionCalls",
+			"aiSessionCalls.all",
 		])
+		expect(new Set(queries.map((q) => q.name)).size).toBe(queries.length)
+		expect(queries.some((q) => q.sql.includes("ServiceName IN ("))).toBe(true)
 		for (const { name, sql } of queries) {
 			expect(sql.trimStart().startsWith("SELECT"), name).toBe(true)
 			expect(GUARD.test(sql), name).toBe(false)
@@ -112,8 +118,59 @@ describe("harbr AI page", () => {
 
 	it("clamps limits and offsets", () => {
 		expect(aiCallsQuery(scope, { limit: 99_999 }).sql).toContain("LIMIT 501")
-		expect(aiSessionsQuery(scope, { offset: -5, limit: Number.NaN }).sql).toContain("LIMIT 51 OFFSET 0")
+		expect(aiSessionsQuery(scope, { limit: Number.NaN }).sql).toContain("LIMIT 51")
 		expect(aiBreakdownQuery(scope, "agent", { limit: 0 }).sql).toContain("LIMIT 1")
+	})
+
+	it("makes any model filter, (none) included, an LLM-call filter", () => {
+		expect(aiSummaryQuery({ ...scope, model: AI_NONE }).sql).toMatch(/Model = ''\n  AND IsLlmCall = 1/)
+		expect(aiCallsQuery({ ...scope, model: "gpt" }, { kind: "all" }).sql).toContain("IsLlmCall = 1")
+		expect(aiSummaryQuery(scope).sql).not.toMatch(/\n  AND IsLlmCall = 1/)
+	})
+
+	it("sums tokens over calls only", () => {
+		const { sql } = aiSummaryQuery(scope)
+		expect(sql).toContain("sumIf(Tokens, (IsLlmCall = 1 OR IsToolCall = 1)) AS tokens")
+		expect(sql).toContain("sumIf(CacheReadTokens, (IsLlmCall = 1 OR IsToolCall = 1)) AS cacheReadTokens")
+		expect(sql).not.toMatch(/\bsum\(/)
+	})
+
+	it("resolves sessions per trace under the header's scope only, keyset-paged", () => {
+		const filtered = { ...scope, services: ["reef-agents"], service: "reef-agents", agent: "Coral" }
+		const { sql } = aiSessionsQuery(filtered, {
+			cursor: { lastTimestampMs: 1796661289487, sessionId: "s'1" },
+		})
+		const inner = sql.slice(sql.indexOf("INNER JOIN"), sql.indexOf(") AS t ON"))
+		expect(inner).toContain("minIf(SessionId, SessionId != '') AS resolvedSessionId")
+		expect(inner).toContain("ServiceName IN ('reef-agents')")
+		expect(inner).not.toContain("AgentName = 'Coral'")
+		expect(sql.slice(sql.indexOf(") AS t ON"))).toContain("AgentName = 'Coral'")
+		expect(sql).toContain(
+			"HAVING lastTimestampMs < 1796661289487 OR (lastTimestampMs = 1796661289487 AND sessionId > 's\\'1')",
+		)
+		expect(() =>
+			aiSessionsQuery(scope, { cursor: { lastTimestampMs: Number.NaN, sessionId: "a" } }),
+		).toThrow()
+	})
+
+	it("reads a session whole under the header's scope, calls or every span", () => {
+		const filtered = {
+			...scope,
+			services: ["reef-agents"],
+			service: "reef-agents",
+			agent: "Coral",
+			model: "m",
+		}
+		const calls = aiSessionCallsQuery(filtered, "s1").sql
+		expect(calls).toContain("ServiceName IN ('reef-agents')")
+		expect(calls).toContain("coalesce(nullIf(DeploymentEnv, ''), 'unknown') = 'production'")
+		expect(calls).not.toContain("AgentName = 'Coral'")
+		expect(calls).not.toContain("Model = 'm'")
+		expect(calls).toContain("WHERE resolvedSessionId = 's1'")
+		expect(calls).toContain("(IsLlmCall = 1 OR IsToolCall = 1)\nORDER BY")
+		const all = aiSessionCallsQuery(filtered, "s1", { spans: "all", limit: 101 }).sql
+		expect(all).not.toContain("(IsLlmCall = 1 OR IsToolCall = 1)\nORDER BY")
+		expect(all).toContain("LIMIT 101")
 	})
 
 	it("decodes a call row as Maple returns it", () => {

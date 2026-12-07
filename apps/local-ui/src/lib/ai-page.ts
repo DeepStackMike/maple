@@ -49,11 +49,12 @@ export function parseAiFilters(query: URLSearchParams): AiFilters {
 	return { service: read("service"), agent: read("agent"), model: read("model") }
 }
 
-/** Params only this page reads; `service` is shared with the other sections and stays. */
-export const AI_PAGE_PARAMS = ["agent", "model", "kind", "q", "view", "sid"] as const
-
 /** The URL value a breakdown row filters on: the empty value is {@link AI_NONE}. */
 export const filterValue = (name: string): string => (name === "" ? AI_NONE : name)
+
+/** True when a breakdown row is the one the filter picked (`(none)` is the empty row). */
+export const isPicked = (current: string | undefined, name: string): boolean =>
+	current !== undefined && current === filterValue(name)
 
 /** A click on a breakdown row: picks it, or clears the filter when it is already picked. */
 export function toggleFilter(current: string | undefined, name: string): string | null {
@@ -168,4 +169,24 @@ export const AI_PAGE_SIZE = 50
 /** A page fetched one row long: the rows to show and whether there is more. */
 export function splitPage<T>(rows: ReadonlyArray<T>, pageSize = AI_PAGE_SIZE) {
 	return { rows: rows.slice(0, pageSize), hasMore: rows.length > pageSize }
+}
+
+/**
+ * Pages of a list flattened, each key once. Keyset pages can still meet a row
+ * twice when its sort key moves between fetches (a session active again).
+ */
+export function uniqueRows<T>(
+	pages: ReadonlyArray<{ readonly rows: ReadonlyArray<T> }>,
+	key: (row: T) => string,
+): ReadonlyArray<T> {
+	const seen = new Set<string>()
+	const out: T[] = []
+	for (const page of pages)
+		for (const row of page.rows) {
+			const k = key(row)
+			if (seen.has(k)) continue
+			seen.add(k)
+			out.push(row)
+		}
+	return out
 }

@@ -106,8 +106,18 @@ function scopeConditions(scope: AiScope, drop?: AiDimension): ReadonlyArray<stri
 		drop === "service" ? undefined : eq("ServiceName", scope.service),
 		drop === "agent" ? undefined : eq("AgentName", scope.agent),
 		drop === "model" ? undefined : eq("Model", scope.model),
+		// Only LLM calls name a model: `(none)` must not pull in tool and agent spans.
+		drop === "model" || scope.model === undefined ? undefined : "IsLlmCall = 1",
 	]
 }
+
+/** The header's scope only (window, org, environment, project): what a session reads whole under. */
+const headerScope = (scope: AiScope): AiScope => ({
+	startTime: scope.startTime,
+	endTime: scope.endTime,
+	environment: scope.environment,
+	services: scope.services,
+})
 
 /** Every word must appear in the agent, model or tool name, case-insensitively. */
 function searchCondition(search: string | undefined): string | undefined {
@@ -129,14 +139,23 @@ const kindCondition = (kind: AiCallKind): string | undefined =>
 /** A call is an LLM call or a tool call; an agent or workflow span is neither. */
 const IS_CALL = "(IsLlmCall = 1 OR IsToolCall = 1)"
 
-/** Prompt tokens are input (uncached) + cache read + cache write; `Tokens` adds output and reasoning. */
-const TOKEN_MEASURES = `sum(Tokens) AS tokens,
-  sum(InputTokens) AS inputTokens,
-  sum(CacheReadTokens) AS cacheReadTokens,
-  sum(CacheWriteTokens) AS cacheWriteTokens,
-  sum(OutputTokens) AS outputTokens,
-  sum(ReasoningTokens) AS reasoningTokens,
-  sum(Cost) AS cost`
+/**
+ * Prompt tokens are input (uncached) + cache read + cache write; `Tokens` adds
+ * output and reasoning. Summed over LLM and tool calls only, so a rollup a
+ * framework stamps on a parent agent span never counts twice against the
+ * breakdowns, which read calls alone.
+ */
+const TOKEN_MEASURES = [
+	"Tokens",
+	"InputTokens",
+	"CacheReadTokens",
+	"CacheWriteTokens",
+	"OutputTokens",
+	"ReasoningTokens",
+	"Cost",
+]
+	.map((column) => `sumIf(${column}, ${IS_CALL}) AS ${column.charAt(0).toLowerCase()}${column.slice(1)}`)
+	.join(",\n  ")
 
 const tokenFields = {
 	tokens: CHNumber,
@@ -161,7 +180,6 @@ export const aiSummaryRowSchema = Schema.Struct({
 	llmErrors: CHNumber,
 	toolErrors: CHNumber,
 	errorRate: CHNumber,
-	sessions: CHNumber,
 	...tokenFields,
 	p50LlmMs: CHNumberOrZero,
 	p95LlmMs: CHNumberOrZero,
@@ -179,7 +197,6 @@ export function aiSummaryQuery(scope: AiScope): AiQuery<AiSummaryRow> {
   countIf(IsError = 1 AND IsLlmCall = 1) AS llmErrors,
   countIf(IsError = 1 AND IsToolCall = 1) AS toolErrors,
   if(countIf(${IS_CALL}) > 0, countIf(IsError = 1 AND ${IS_CALL}) / countIf(${IS_CALL}), 0) AS errorRate,
-  uniqExactIf(SessionId, SessionId != '') AS sessions,
   ${TOKEN_MEASURES},
   if(countIf(IsLlmCall = 1) > 0, arrayElement(quantilesIf(0.5, 0.95)(Duration, IsLlmCall = 1), 1) / 1000000, 0) AS p50LlmMs,
   if(countIf(IsLlmCall = 1) > 0, arrayElement(quantilesIf(0.5, 0.95)(Duration, IsLlmCall = 1), 2) / 1000000, 0) AS p95LlmMs
@@ -331,11 +348,29 @@ LIMIT ${clampInt(opts.limit, 51, 1, 501)}`,
 }
 
 // ---------------------------------------------------------------------------
-// Sessions: spans grouped by `SessionId` (`maple_ai.session.id`)
+// Sessions: resolved per trace, as upstream v0.6.4's `ai-sessions.ts` does
+//
+// A framework stamps `maple_ai.session.id` on the spans that own a turn, not
+// on every span it fans out to, and a caller's root span (a mobile app's, say)
+// often carries none. So a trace belongs to the session any of its AI spans
+// names, and then every AI span of that trace is part of the session. Traces
+// that name no session are not sessions here (upstream lists them as
+// `trace:<id>`; the calls table already shows them). Each read resolves the
+// traces inside the window and under the header's scope, so it stays bounded.
 // ---------------------------------------------------------------------------
+
+/** The traces in scope that name a session, each with the session it names (the least, if several). */
+function traceSessionsSql(scope: AiScope): string {
+	return `SELECT TraceId AS traceId, minIf(SessionId, SessionId != '') AS resolvedSessionId
+  FROM ai_trace_index
+  WHERE ${and(scopeConditions(headerScope(scope)))}
+  GROUP BY traceId
+  HAVING resolvedSessionId != ''`
+}
 
 export const aiSessionRowSchema = Schema.Struct({
 	sessionId: Schema.String,
+	traceCount: CHNumber,
 	firstTimestampMs: CHNumber,
 	lastTimestampMs: CHNumber,
 	services: Schema.Array(Schema.String),
@@ -349,23 +384,34 @@ export const aiSessionRowSchema = Schema.Struct({
 })
 export type AiSessionRow = typeof aiSessionRowSchema.Type
 
+/** The last row of a sessions page: the keyset the next page continues after. */
+export interface AiSessionCursor {
+	readonly lastTimestampMs: number
+	readonly sessionId: string
+}
+
 /**
  * Sessions with a span in the window, most recently active first; first and
  * last are the session's spans within the window. A session counts when any
  * of its spans matches the filters and search, and is then summed over those
- * spans. `offset` pages; ask for one row more than a page to know there is one.
+ * spans. Keyset-paged on (last activity, session id); ask for one row more
+ * than a page to know there is one.
  */
 export function aiSessionsQuery(
 	scope: AiScope,
-	opts: { readonly search?: string; readonly offset?: number; readonly limit?: number } = {},
+	opts: { readonly search?: string; readonly cursor?: AiSessionCursor; readonly limit?: number } = {},
 ): AiQuery<AiSessionRow> {
+	const cursor = opts.cursor
+	if (cursor && !Number.isFinite(cursor.lastTimestampMs)) throw new Error("Not a timestamp")
+	const last = cursor ? Math.round(cursor.lastTimestampMs) : 0
 	return {
 		name: "aiSessions",
 		rowSchema: aiSessionRowSchema,
-		sql: `SELECT SessionId AS sessionId,
-  toUnixTimestamp64Milli(min(Timestamp)) AS firstTimestampMs,
-  toUnixTimestamp64Milli(max(Timestamp)) AS lastTimestampMs,
-  arraySort(groupUniqArray(10)(ServiceName)) AS services,
+		sql: `SELECT t.resolvedSessionId AS sessionId,
+  uniqExact(s.TraceId) AS traceCount,
+  toUnixTimestamp64Milli(min(s.Timestamp)) AS firstTimestampMs,
+  toUnixTimestamp64Milli(max(s.Timestamp)) AS lastTimestampMs,
+  arraySort(groupUniqArrayIf(10)(ServiceName, ServiceName != '')) AS services,
   arraySort(groupUniqArrayIf(10)(AgentName, AgentName != '')) AS agents,
   arraySort(groupUniqArrayIf(10)(Model, Model != '')) AS models,
   count() AS spans,
@@ -373,33 +419,55 @@ export function aiSessionsQuery(
   countIf(IsToolCall = 1) AS toolCalls,
   countIf(IsError = 1 AND ${IS_CALL}) AS callErrors,
   ${TOKEN_MEASURES}
-FROM ai_trace_index
-WHERE ${and([...scopeConditions(scope), "SessionId != ''", searchCondition(opts.search)])}
-GROUP BY sessionId
+FROM ai_trace_index AS s
+INNER JOIN (
+  ${traceSessionsSql(scope)}
+) AS t ON t.traceId = s.TraceId
+WHERE ${and([...scopeConditions(scope), searchCondition(opts.search)])}
+GROUP BY sessionId${
+			cursor
+				? `
+HAVING lastTimestampMs < ${last} OR (lastTimestampMs = ${last} AND sessionId > ${lit(cursor.sessionId)})`
+				: ""
+		}
 ORDER BY lastTimestampMs DESC, sessionId ASC
-LIMIT ${clampInt(opts.limit, 51, 1, 501)} OFFSET ${clampInt(opts.offset, 0, 0, 100_000)}`,
+LIMIT ${clampInt(opts.limit, 51, 1, 501)}`,
 	}
 }
 
+export type AiSessionSpans = "calls" | "all"
+
 /**
- * One session's calls in order, LLM and tool calls only (its agent and
- * workflow spans are the structure the trace view shows). Bounded by the
- * window like everything else; the header's filters do not apply, so the
- * session reads whole.
+ * One session's spans in order, every trace that resolves to it: its LLM and
+ * tool calls, or with `spans: "all"` its agent and workflow spans too (a
+ * session from a framework that marks no calls has only those). Under the
+ * header's window, environment and project, but not the page's service, agent
+ * and model filters, so the session reads whole. Ask for one row more than
+ * `limit` shows to know it was cut.
  */
 export function aiSessionCallsQuery(
-	scope: Pick<AiScope, "startTime" | "endTime">,
+	scope: AiScope,
 	sessionId: string,
-	opts: { readonly limit?: number } = {},
+	opts: { readonly spans?: AiSessionSpans; readonly limit?: number } = {},
 ): AiQuery<AiCallRow> {
+	const spans = opts.spans ?? "calls"
 	return {
-		name: "aiSessionCalls",
+		name: spans === "all" ? "aiSessionCalls.all" : "aiSessionCalls",
 		rowSchema: aiCallRowSchema,
 		sql: `SELECT ${CALL_COLUMNS}
 FROM ai_trace_index
-WHERE ${and([...scopeConditions({ startTime: scope.startTime, endTime: scope.endTime }), `SessionId = ${lit(sessionId)}`, IS_CALL])}
+WHERE ${and([
+			...scopeConditions(headerScope(scope)),
+			`TraceId IN (
+  SELECT traceId FROM (
+    ${traceSessionsSql(scope).replaceAll("\n", "\n  ")}
+  )
+  WHERE resolvedSessionId = ${lit(sessionId)}
+)`,
+			spans === "calls" ? IS_CALL : undefined,
+		])}
 ORDER BY Timestamp ASC, SpanId ASC
-LIMIT ${clampInt(opts.limit, 500, 1, 2000)}`,
+LIMIT ${clampInt(opts.limit, 501, 1, 2001)}`,
 	}
 }
 
@@ -434,19 +502,44 @@ export function harbrAiSampleQueries(sample: AiSample = {}): ReadonlyArray<AiSam
 		environment: "production",
 		...overrides,
 	}
+	// The page's filters at once, under a project's services: every condition the builders write.
+	const filtered: AiScope = {
+		...scope,
+		services: scope.services ?? ["reef-agents", "reef-mobile"],
+		service: "reef-agents",
+		agent: "Coral",
+		model: "gpt-6-luna",
+	}
+	const named = (suffix: string, query: AiQuery<any>): AiQuery<any> => ({
+		...query,
+		name: `${query.name}.${suffix}`,
+	})
 	const queries: ReadonlyArray<AiQuery<any>> = [
 		aiSummaryQuery(scope),
+		named("filtered", aiSummaryQuery(filtered)),
 		aiBreakdownQuery(scope, "service"),
 		aiBreakdownQuery(scope, "agent"),
 		aiBreakdownQuery(scope, "model"),
-		aiCallsQuery(scope, { kind: "llm" }),
-		aiCallsQuery(scope, {
-			kind: "all",
-			search: "gpt",
-			cursor: { timestamp: "2026-12-07 15:00:00.123456789", spanId: "ffffffffffffffff" },
-		}),
+		named("llm", aiCallsQuery(scope, { kind: "llm" })),
+		named("tool", aiCallsQuery(scope, { kind: "tool" })),
+		named(
+			"all.filtered.searchCursor",
+			aiCallsQuery(filtered, {
+				kind: "all",
+				search: "gpt",
+				cursor: { timestamp: "2026-12-07 15:00:00.123456789", spanId: "ffffffffffffffff" },
+			}),
+		),
 		aiSessionsQuery(scope),
+		named(
+			"filtered.searchCursor",
+			aiSessionsQuery(filtered, {
+				search: "luna",
+				cursor: { lastTimestampMs: 1796661289487, sessionId: "00000000" },
+			}),
+		),
 		aiSessionCallsQuery(scope, sessionId),
+		aiSessionCallsQuery(filtered, sessionId, { spans: "all" }),
 	]
 	return queries.map(({ name, sql, rowSchema }) => ({ name, sql, rowSchema }))
 }

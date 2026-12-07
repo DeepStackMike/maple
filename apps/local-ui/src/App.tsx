@@ -18,6 +18,7 @@ import { ReportsView } from "./views/reports-view"
 import { AnalyticsView } from "./views/analytics-view"
 import { QueryView } from "./views/query-view"
 import { AiView } from "./views/ai-view"
+import { AI_NONE } from "./lib/ai-page"
 import { canGoBackInApp, decodeSegment, goBack, useLocation } from "./lib/router"
 import { AppErrorBoundary } from "./components/app-error-boundary"
 import { AppSidebar, type Section } from "./components/app-sidebar"
@@ -120,7 +121,8 @@ export function App() {
 	const sectionQuery = new URLSearchParams({ range: rangeFromQuery(query) })
 	for (const key of ["service", "ns", "env"]) {
 		const value = query.get(key)
-		if (value) sectionQuery.set(key, value)
+		// Harbr: the AI page's `service=(none)` names no service anywhere else.
+		if (value && value !== AI_NONE) sectionQuery.set(key, value)
 	}
 
 	// Back returns to wherever the detail was opened from (Errors, a session, a

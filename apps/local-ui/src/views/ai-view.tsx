@@ -4,13 +4,12 @@
 // table (`view=`) with links into the trace view. Ideas from upstream v0.6.4's
 // hosted AI pages (`apps/web/src/native/pages/agent-sessions/`).
 
-import { Fragment, useMemo, type ReactNode } from "react"
+import { Fragment, useMemo, useState, type ReactNode } from "react"
 import { ChevronDownIcon, ChevronRightIcon, XmarkIcon } from "@maple/ui/components/icons"
 import { Badge } from "@maple/ui/components/ui/badge"
 import { Button } from "@maple/ui/components/ui/button"
-import { SearchInput } from "@maple/ui/components/ui/search-input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@maple/ui/components/ui/table"
-import { Tabs, TabsList, TabsTrigger } from "@maple/ui/components/ui/tabs"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@maple/ui/components/ui/tabs"
 import { ToggleGroup, ToggleGroupItem } from "@maple/ui/components/ui/toggle-group"
 import { errorRateClass } from "@maple/ui/lib/error-rate"
 import { formatDuration, formatErrorRate, formatNumber } from "@maple/ui/lib/format"
@@ -18,7 +17,7 @@ import { cn } from "@maple/ui/lib/utils"
 import type { AiBreakdownRow, AiCallRow, AiSessionRow, AiSummaryRow } from "@maple/query-engine/ch/harbr-ai"
 import { CenteredSpinner, DetailFrame } from "../components/service-api-tab"
 import { MutedBox, SectionTitle } from "../components/service-tabs-parts"
-import { RefreshButton, TimeRangeSelect } from "../components/toolbar"
+import { RefreshButton, TimeRangeSelect, ToolbarSearch } from "../components/toolbar"
 import { EmptyState, ErrorState } from "../components/view-states"
 import {
 	useAiBreakdowns,
@@ -26,6 +25,7 @@ import {
 	useAiSessionCalls,
 	useAiSessions,
 	useAiSummary,
+	AI_SESSION_SPAN_LIMIT,
 	type AiContext,
 } from "../hooks/use-ai"
 import { useEnvironment } from "../hooks/use-environment"
@@ -40,6 +40,7 @@ import {
 	callKind,
 	callSubject,
 	dimensionLabel,
+	isPicked,
 	parseAiFilters,
 	parseAiKind,
 	parseAiView,
@@ -47,6 +48,7 @@ import {
 	toggleFilter,
 	tokenBreakdownText,
 	traceHref,
+	uniqueRows,
 	type AiDimension,
 } from "../lib/ai-page"
 import { failedWithoutData } from "../lib/query"
@@ -107,21 +109,46 @@ export function AiView() {
 				) : failedWithoutData(summary) ? (
 					<ErrorState label="AI calls" error={summary.error} onRetry={() => summary.refetch()} />
 				) : !summary.data || summary.data.spans === 0 ? (
-					<div className="flex h-full flex-col items-center justify-center gap-3">
-						<EmptyState
-							title={
-								activeFilters.length > 0
-									? "No AI spans match these filters in this range"
-									: "No AI spans in this range"
-							}
-							hint="Spans carrying maple_ai.* attributes land here. Widen the range, or clear a filter."
-						/>
-						{range !== WIDEST_RANGE ? (
-							<Button variant="outline" size="sm" onClick={() => setRange(WIDEST_RANGE)}>
-								Widen to 30 days
-							</Button>
-						) : null}
-					</div>
+					<EmptyState
+						title={
+							activeFilters.length > 0
+								? "No AI spans match these filters in this range"
+								: "No AI spans in this range"
+						}
+						hint="Spans carrying maple_ai.* attributes land here. Widen the range, or clear a filter."
+						action={
+							range !== WIDEST_RANGE || activeFilters.length > 0 ? (
+								<div className="flex flex-wrap justify-center gap-2">
+									{activeFilters.length > 0 ? (
+										<Button
+											variant="outline"
+											size="sm"
+											data-testid="ai-clear-filters"
+											onClick={() =>
+												setParams({
+													service: null,
+													agent: null,
+													model: null,
+													sid: null,
+												})
+											}
+										>
+											Clear filters
+										</Button>
+									) : null}
+									{range !== WIDEST_RANGE ? (
+										<Button
+											variant="outline"
+											size="sm"
+											onClick={() => setRange(WIDEST_RANGE)}
+										>
+											Widen to 30 days
+										</Button>
+									) : null}
+								</div>
+							) : undefined
+						}
+					/>
 				) : (
 					<div className="min-w-0 space-y-6 p-4">
 						<AiKpis summary={summary.data} />
@@ -146,20 +173,17 @@ export function AiView() {
 											data-testid={`ai-view-${option.key}`}
 										>
 											{option.label}
-											{option.key === "sessions" ? (
-												<span className="ml-1 text-muted-foreground tabular-nums">
-													{formatNumber(summary.data.sessions)}
-												</span>
-											) : null}
 										</TabsTrigger>
 									))}
 								</TabsList>
 							</div>
-							{view === "calls" ? (
+							{/* Only the active panel mounts (Base UI's default), so a hidden view runs no query. */}
+							<TabsContent value="calls" className="min-w-0">
 								<CallsSection ctx={ctx} query={query} setParams={setParams} />
-							) : (
+							</TabsContent>
+							<TabsContent value="sessions" className="min-w-0">
 								<SessionsSection ctx={ctx} query={query} setParams={setParams} />
-							)}
+							</TabsContent>
 						</Tabs>
 					</div>
 				)}
@@ -295,7 +319,7 @@ function BreakdownTable({
 }) {
 	if (rows.length === 0) return <MutedBox>No calls.</MutedBox>
 	return (
-		<div className="overflow-x-auto rounded-md border">
+		<div className="rounded-md border">
 			<Table data-testid={`ai-breakdown-${dimension}`} className="[&_td]:px-2 [&_th]:px-2">
 				<TableHeader>
 					<TableRow>
@@ -310,9 +334,7 @@ function BreakdownTable({
 				</TableHeader>
 				<TableBody>
 					{rows.map((row) => {
-						const isSelected =
-							selected !== undefined &&
-							dimensionLabel(dimension, selected) === dimensionLabel(dimension, row.name)
+						const isSelected = isPicked(selected, row.name)
 						const calls = row.llmCalls + row.toolCalls
 						return (
 							<TableRow
@@ -320,11 +342,11 @@ function BreakdownTable({
 								className={cn("cursor-pointer", isSelected && "bg-muted/60")}
 								onClick={() => onPick(row.name)}
 								data-breakdown-row={row.name}
-								aria-selected={isSelected}
 							>
 								<TableCell className="max-w-[9rem] sm:max-w-[14rem]">
 									<button
 										type="button"
+										aria-pressed={isSelected}
 										className={cn(
 											"block w-full truncate text-left text-xs outline-none focus-visible:underline",
 											row.name === "" && "text-muted-foreground italic",
@@ -418,11 +440,10 @@ function CallsSection({
 					{calls.hasNextPage ? `${formatNumber(rows.length)}+` : formatNumber(rows.length)}{" "}
 					{kind === "all" ? "spans" : "calls"}
 				</span>
-				<SearchInput
-					value={search}
-					onValueChange={(value) => setParams({ q: value || null })}
+				<ToolbarSearch
+					query={search}
+					onSearch={(value) => setParams({ q: value ?? null })}
 					placeholder="Search agent, model, tool"
-					aria-label="Search agent, model and tool"
 					className="ml-auto w-full sm:w-64"
 				/>
 			</div>
@@ -468,16 +489,18 @@ function CallsTable({
 	rows,
 	showService,
 	testId,
-	timePrecision = "ms",
+	nested = false,
 }: {
 	rows: ReadonlyArray<AiCallRow>
 	showService: boolean
 	testId: string
-	timePrecision?: "ms" | "s"
+	/** Inside an expanded row that already sticks to the screen's edge: no second frame. */
+	nested?: boolean
 }) {
 	const columns = showService ? CALL_COLUMNS : CALL_COLUMNS - 1
+	const Frame = nested ? Fragment : DetailFrame
 	return (
-		<div className="overflow-x-auto rounded-md border">
+		<div className="rounded-md border">
 			<Table data-testid={testId}>
 				<TableHeader>
 					<TableRow>
@@ -502,7 +525,7 @@ function CallsTable({
 										className="text-xs whitespace-nowrap tabular-nums"
 										title={`${row.timestamp} UTC`}
 									>
-										{formatLocalTimestamp(row.timestamp, { precision: timePrecision })}
+										{formatLocalTimestamp(row.timestamp)}
 									</TableCell>
 									{showService ? (
 										<TableCell className="max-w-[9rem] truncate text-xs">
@@ -581,15 +604,15 @@ function CallsTable({
 											colSpan={columns}
 											className="bg-severity-error/5 pt-0 whitespace-normal"
 										>
-											<DetailFrame>
+											<Frame>
 												<div className="space-y-1 text-xs">
-													<div className="flex min-w-0 items-baseline gap-2">
+													<div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
 														{failure.type ? (
 															<span className="shrink-0 font-mono font-medium text-severity-error">
 																{failure.type}
 															</span>
 														) : null}
-														<span className="line-clamp-3 min-w-0 break-words text-muted-foreground">
+														<span className="line-clamp-3 min-w-0 break-all text-muted-foreground">
 															{failure.message || "No status message"}
 														</span>
 													</div>
@@ -598,13 +621,13 @@ function CallsTable({
 															<summary className="cursor-pointer text-muted-foreground">
 																Tool result
 															</summary>
-															<pre className="mt-1 max-h-48 overflow-auto rounded border bg-muted/30 p-2 font-mono text-[11px] whitespace-pre-wrap break-words">
+															<pre className="mt-1 max-h-48 overflow-auto rounded border bg-muted/30 p-2 font-mono text-[11px] whitespace-pre-wrap break-all">
 																{failure.toolResult}
 															</pre>
 														</details>
 													) : null}
 												</div>
-											</DetailFrame>
+											</Frame>
 										</TableCell>
 									</TableRow>
 								) : null}
@@ -635,7 +658,10 @@ function SessionsSection({
 	const search = query.get("q") ?? ""
 	const selected = query.get("sid") ?? undefined
 	const sessions = useAiSessions(ctx, search)
-	const rows = useMemo(() => sessions.data?.pages.flatMap((page) => page.rows) ?? [], [sessions.data])
+	const rows = useMemo(
+		() => uniqueRows(sessions.data?.pages ?? [], (session) => session.sessionId),
+		[sessions.data],
+	)
 
 	return (
 		<section className="min-w-0 space-y-2" data-testid="ai-sessions">
@@ -644,11 +670,10 @@ function SessionsSection({
 					{sessions.hasNextPage ? `${formatNumber(rows.length)}+` : formatNumber(rows.length)}{" "}
 					sessions
 				</span>
-				<SearchInput
-					value={search}
-					onValueChange={(value) => setParams({ q: value || null, sid: null })}
+				<ToolbarSearch
+					query={search}
+					onSearch={(value) => setParams({ q: value ?? null, sid: null })}
 					placeholder="Search agent, model, tool"
-					aria-label="Search agent, model and tool"
 					className="ml-auto w-full sm:w-64"
 				/>
 			</div>
@@ -660,11 +685,11 @@ function SessionsSection({
 				<MutedBox>
 					{search
 						? `No session has a span matching “${search}”.`
-						: "No AI spans in this range carry a session id (maple_ai.session.id)."}
+						: "No AI trace in this range carries a session id (maple_ai.session.id)."}
 				</MutedBox>
 			) : (
 				<>
-					<div className="overflow-x-auto rounded-md border">
+					<div className="rounded-md border">
 						<Table data-testid="ai-sessions-table">
 							<TableHeader>
 								<TableRow>
@@ -730,7 +755,8 @@ function SessionsSection({
 				</>
 			)}
 			<p className="text-xs text-muted-foreground">
-				A session is every AI span sharing a <span className="font-mono">maple_ai.session.id</span>,
+				A session is every trace in which an AI span carries its{" "}
+				<span className="font-mono">maple_ai.session.id</span>, and every AI span of those traces,
 				within the range picked. Its counts are over the spans that match the filters and search.
 			</p>
 		</section>
@@ -815,21 +841,64 @@ function SessionRow({
 }
 
 function SessionCalls({ ctx, sessionId }: { ctx: AiContext; sessionId: string }) {
-	const calls = useAiSessionCalls(ctx.bounds, sessionId)
+	const [pickedAll, setPickedAll] = useState(false)
+	const calls = useAiSessionCalls(ctx, sessionId, "calls")
+	// A session whose framework marks no LLM or tool call (Mastra before reef-agents' fix)
+	// still has its agent and workflow spans: show those rather than nothing.
+	const noCalls = calls.data !== undefined && calls.data.rows.length === 0
+	const showAll = pickedAll || noCalls
+	const all = useAiSessionCalls(ctx, sessionId, "all", showAll)
+	const shown = showAll ? all : calls
+	const rows = shown.data?.rows ?? []
+	const services = new Set(rows.map((row) => row.serviceName))
 	return (
-		<div className="space-y-2 p-3" data-testid="ai-session-calls">
-			{calls.isPending ? (
+		<div className="space-y-2 p-3" data-testid="ai-session-calls" data-spans={showAll ? "all" : "calls"}>
+			{shown.isPending ? (
 				<CenteredSpinner className="h-20" />
-			) : failedWithoutData(calls) ? (
-				<ErrorState label="the session's calls" error={calls.error} onRetry={() => calls.refetch()} />
-			) : (calls.data ?? []).length === 0 ? (
-				<MutedBox>No LLM or tool calls in this session in this range.</MutedBox>
+			) : failedWithoutData(shown) ? (
+				<ErrorState label="the session's spans" error={shown.error} onRetry={() => shown.refetch()} />
+			) : rows.length === 0 ? (
+				<MutedBox>No AI spans in this session in this range.</MutedBox>
 			) : (
 				<>
-					<SectionTitle hint="LLM and tool calls, in order, across the whole session in this range">
-						{formatNumber(calls.data?.length ?? 0)} calls
-					</SectionTitle>
-					<CallsTable rows={calls.data ?? []} showService={false} testId="ai-session-calls-table" />
+					<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+						<SectionTitle>
+							{shown.data?.truncated
+								? `First ${formatNumber(rows.length)}`
+								: formatNumber(rows.length)}{" "}
+							{showAll ? "spans" : "calls"}
+						</SectionTitle>
+						<span className="text-xs text-muted-foreground">
+							{noCalls
+								? "No LLM or tool call is marked in this session: its agent and workflow spans, in order"
+								: showAll
+									? "Every AI span, in order"
+									: "LLM and tool calls, in order"}
+						</span>
+						{noCalls ? null : (
+							<Button
+								variant="link"
+								size="xs"
+								className="ml-auto"
+								data-testid="ai-session-spans-toggle"
+								onClick={() => setPickedAll((v) => !v)}
+							>
+								{showAll ? "Calls only" : "All spans"}
+							</Button>
+						)}
+					</div>
+					<CallsTable
+						rows={rows}
+						showService={services.size > 1}
+						testId="ai-session-calls-table"
+						nested
+					/>
+					{shown.data?.truncated ? (
+						<p className="text-xs text-muted-foreground">
+							Showing the first {formatNumber(AI_SESSION_SPAN_LIMIT)}; open a trace for the
+							rest.
+						</p>
+					) : null}
 				</>
 			)}
 		</div>
