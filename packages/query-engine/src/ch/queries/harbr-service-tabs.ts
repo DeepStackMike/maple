@@ -25,12 +25,13 @@
 import { Schema } from "effect"
 import {
 	DB_NAMESPACE_ATTR_SQL,
-	DB_QUERY_KEY_SQL,
+	DB_QUERY_LABEL_SQL,
 	DB_STATEMENT_SQL,
 	DB_SYSTEM_ATTR_SQL,
 	presentableStatementSql,
 } from "@maple/domain/tinybird/db-query-shape-sql"
 import { CHNumber, CHNumberOrZero } from "../schema"
+import { formatWarehouseDateTime, parseWarehouseDateTime } from "../../datetime"
 
 // ---------------------------------------------------------------------------
 // Scope and literals
@@ -57,9 +58,9 @@ export interface ServiceTabsQuery<A> {
 const ORG = "'local'"
 const UNKNOWN_ENVIRONMENT = "unknown"
 
-/** A ClickHouse single-quoted string literal. */
+/** A ClickHouse single-quoted string literal (backslash, quote and NUL escaped). */
 export function lit(value: string): string {
-	return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`
+	return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\0/g, "\\0")}'`
 }
 
 const DATETIME_RE = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/
@@ -207,7 +208,7 @@ ${Object.entries(RAW_HTTP_MEASURES)
 		envCondition(RAW_ENV_SQL, scope.environment),
 		httpEndpointCondition(RAW_ENDPOINT_NAME_SQL),
 		exclusionCondition(RAW_ENDPOINT_NAME_SQL, scope.excludeNamePatterns),
-	])}
+  ])}
   GROUP BY bSpanName`
 
 	const minutely = `SELECT SpanName AS bSpanName,
@@ -220,7 +221,7 @@ ${Object.entries(RAW_HTTP_MEASURES)
 		edge("Minute", hour),
 		envCondition("DeploymentEnv", scope.environment),
 		...rollupNameFilter,
-	])}
+  ])}
   GROUP BY bSpanName`
 
 	const hourly = `SELECT SpanName AS bSpanName,
@@ -232,7 +233,7 @@ ${Object.entries(RAW_HTTP_MEASURES)
 		interior("Hour", hour),
 		envCondition("DeploymentEnv", scope.environment),
 		...rollupNameFilter,
-	])}
+  ])}
   GROUP BY bSpanName`
 
 	return `(${raw}\n  UNION ALL\n  ${minutely}\n  UNION ALL\n  ${hourly})`
@@ -285,7 +286,11 @@ const endpointMeasureFields = {
 export const serviceEndpointRowSchema = Schema.Struct({ spanName: Schema.String, ...endpointMeasureFields })
 export type ServiceEndpointRow = typeof serviceEndpointRowSchema.Type
 
-/** Every HTTP endpoint of the service in the window, busiest first. */
+/**
+ * Every HTTP endpoint of the service in the window, busiest first. Names a
+ * Server span answered come before the rest (outbound calls named after their
+ * method, see `serviceApiTotalsQuery`), so those never use up the LIMIT.
+ */
 export function serviceEndpointsQuery(
 	scope: ServiceTabsScope,
 	opts: { readonly limit?: number } = {},
@@ -297,7 +302,7 @@ export function serviceEndpointsQuery(
   ${endpointMeasuresSql("b")}
 FROM ${endpointWindowsSql(scope)} AS endpoint_windows
 GROUP BY spanName
-ORDER BY estimatedSpanCount DESC, spanName ASC
+ORDER BY httpStatusCount > 0 DESC, estimatedSpanCount DESC, spanName ASC
 LIMIT ${clampLimit(opts.limit, 500, 2000)}`,
 	}
 }
@@ -511,10 +516,11 @@ export const serviceDbQueryRowSchema = Schema.Struct({
 	callCount: CHNumber,
 	estimatedCallCount: CHNumber,
 	errorCount: CHNumber,
+	estimatedErrorCount: CHNumber,
 	errorRate: CHNumber,
 	avgDurationMs: CHNumberOrZero,
-	p50DurationMs: CHNumber,
-	p95DurationMs: CHNumber,
+	p50DurationMs: CHNumberOrZero,
+	p95DurationMs: CHNumberOrZero,
 	lastSeenHourMs: CHNumber,
 })
 export type ServiceDbQueryRow = typeof serviceDbQueryRowSchema.Type
@@ -528,7 +534,7 @@ export function serviceDbQueriesQuery(
 		rowSchema: serviceDbQueryRowSchema,
 		sql: `SELECT dbSystem, dbNamespace, queryKey,
   if(sampleStatement != '', substring(${presentableStatementSql("sampleStatement")}, 1, 220), fallbackLabel) AS queryLabel,
-  sampleStatement, callCount, estimatedCallCount, errorCount, errorRate, avgDurationMs,
+  sampleStatement, callCount, estimatedCallCount, errorCount, estimatedErrorCount, errorRate, avgDurationMs,
   p50DurationMs, p95DurationMs, lastSeenHourMs
 FROM (
   SELECT DbSystem AS dbSystem,
@@ -539,10 +545,11 @@ FROM (
     sum(CallCount) AS callCount,
     sum(EstimatedCount) AS estimatedCallCount,
     sum(ErrorCount) AS errorCount,
+    sum(EstimatedErrorCount) AS estimatedErrorCount,
     if(sum(EstimatedCount) > 0, sum(EstimatedErrorCount) / sum(EstimatedCount), 0) AS errorRate,
     sum(WeightedDurationSumMs) / nullIf(sum(EstimatedCount), 0) AS avgDurationMs,
-    if(sum(CallCount) > 0, arrayElement(quantilesTDigestWeightedMerge(0.5, 0.95)(DurationQuantiles), 1) / 1000000, 0) AS p50DurationMs,
-    if(sum(CallCount) > 0, arrayElement(quantilesTDigestWeightedMerge(0.5, 0.95)(DurationQuantiles), 2) / 1000000, 0) AS p95DurationMs,
+    ifNotFinite(if(sum(CallCount) > 0, arrayElement(quantilesTDigestWeightedMerge(0.5, 0.95)(DurationQuantiles), 1) / 1000000, 0), 0) AS p50DurationMs,
+    ifNotFinite(if(sum(CallCount) > 0, arrayElement(quantilesTDigestWeightedMerge(0.5, 0.95)(DurationQuantiles), 2) / 1000000, 0), 0) AS p95DurationMs,
     toUnixTimestamp(max(Hour)) * 1000 AS lastSeenHourMs
   FROM service_map_db_query_shapes_hourly
   WHERE ${and([
@@ -550,7 +557,7 @@ FROM (
 		`ServiceName = ${lit(scope.serviceName)}`,
 		wholeHours(scope),
 		envCondition("DeploymentEnv", scope.environment),
-	])}
+  ])}
   GROUP BY dbSystem, dbNamespace, queryKey
 ) AS shapes
 ORDER BY estimatedCallCount DESC, queryKey ASC
@@ -572,20 +579,71 @@ export interface DbQueryRef {
 	readonly dbSystem: string
 	readonly dbNamespace: string
 	readonly queryKey: string
+	/** The shape's newest rollup hour (epoch ms); bounds the raw lookback. */
+	readonly lastSeenHourMs?: number | undefined
 }
 
 /**
- * The slowest spans of one query shape in the window, each a link to its
- * trace. Adapted from upstream v0.6.4 `serviceDbQuerySpansQuery`: raw `traces`
- * (the rollup keeps no span ids), bounded to the window and the service, so it
- * reads the service's slice of the sort key only. The key is the rollup's own
- * `DB_QUERY_KEY_SQL`, so it matches `queryKey` above.
+ * The rollup's grouping key (`DB_QUERY_KEY_SQL` in
+ * `@maple/domain/tinybird/db-query-shape-sql`, which the v0.6.3
+ * `service_map_db_query_shapes_hourly_mv` embeds) as a `multiIf`, which
+ * evaluates a branch only when the ones before it fall through: the same key,
+ * without normalizing the statement of every span (`coalesce` evaluates all its
+ * arguments, eight regexes per span). Copied from upstream v0.6.4's
+ * `DB_QUERY_KEY_LAZY_SQL` in the same file, which the fork's copy predates.
+ */
+const normalizeStatementSql = (stmt: string): string =>
+	String.raw`replaceRegexpAll(replaceRegexpAll(replaceRegexpAll(replaceRegexpAll(replaceRegexpAll(lower(${stmt}), '\'[^\']*\'', '?'), '\\bin\\s*\\([^)]*\\)', 'in (?)'), '[0-9]+(\\.[0-9]+)?', '?'), '\\s+', ' '), '^\\s+|\\s+$', '')`
+
+export const DB_QUERY_KEY_LAZY_SQL = `multiIf(
+  SpanAttributes['db.query.fingerprint'] != '', SpanAttributes['db.query.fingerprint'],
+  SpanAttributes['db.statement.fingerprint'] != '', SpanAttributes['db.statement.fingerprint'],
+  ${DB_STATEMENT_SQL} != '', toString(cityHash64(${normalizeStatementSql(DB_STATEMENT_SQL)})),
+  toString(cityHash64(${DB_QUERY_LABEL_SQL}))
+)`
+
+/** The raw read for slow spans never reaches back further than this. */
+export const DB_QUERY_SPANS_MAX_LOOKBACK_MS = 7 * 86_400_000
+
+const HOUR_MS = 3_600_000
+
+const toWarehouse = formatWarehouseDateTime
+const fromWarehouse = (value: string) => {
+	const match = DATETIME_RE.exec(value)
+	if (!match) throw new Error(`Not a ClickHouse DateTime: ${value}`)
+	return parseWarehouseDateTime(match[0].replace("T", " "))
+}
+
+/**
+ * The window the slow-span read covers: the page's window, ending at the end of
+ * the shape's last-seen hour when that is earlier, and at most
+ * `DB_QUERY_SPANS_MAX_LOOKBACK_MS` long. Shown in the detail's heading.
+ */
+export function dbQuerySpansWindow(
+	scope: Pick<ServiceTabsScope, "startTime" | "endTime">,
+	dbQuery: Pick<DbQueryRef, "lastSeenHourMs">,
+): { readonly startMs: number; readonly endMs: number; readonly capped: boolean } {
+	const pageStart = fromWarehouse(scope.startTime)
+	const pageEnd = fromWarehouse(scope.endTime)
+	const endMs =
+		dbQuery.lastSeenHourMs !== undefined ? Math.min(pageEnd, dbQuery.lastSeenHourMs + HOUR_MS) : pageEnd
+	const startMs = Math.max(pageStart, endMs - DB_QUERY_SPANS_MAX_LOOKBACK_MS)
+	return { startMs: Math.min(startMs, endMs), endMs, capped: startMs > pageStart }
+}
+
+/**
+ * The slowest spans of one query shape, each a link to its trace. Adapted from
+ * upstream v0.6.4 `serviceDbQuerySpansQuery`: raw `traces` (the rollup keeps no
+ * span ids), bounded to the service and to `dbQuerySpansWindow` (at most seven
+ * days), so it reads a bounded slice of the sort key. The key is the rollup's
+ * own, evaluated lazily, so it matches `queryKey` above.
  */
 export function serviceDbQuerySpansQuery(
 	scope: ServiceTabsScope,
 	dbQuery: DbQueryRef,
 	opts: { readonly limit?: number } = {},
 ): ServiceTabsQuery<ServiceDbQuerySpanRow> {
+	const window = dbQuerySpansWindow(scope, dbQuery)
 	return {
 		name: "serviceDbQuerySpans",
 		rowSchema: serviceDbQuerySpanRowSchema,
@@ -599,13 +657,13 @@ FROM traces
 WHERE ${and([
 			`OrgId = ${ORG}`,
 			`ServiceName = ${lit(scope.serviceName)}`,
-			`Timestamp >= ${dateTimeLit(scope.startTime)}`,
-			`Timestamp <= ${dateTimeLit(scope.endTime)}`,
+			`Timestamp >= ${dateTimeLit(toWarehouse(window.startMs))}`,
+			`Timestamp <= ${dateTimeLit(toWarehouse(window.endMs))}`,
 			"SpanKind IN ('Client', 'Producer')",
 			envCondition(RAW_ENV_SQL, scope.environment),
 			`${DB_SYSTEM_ATTR_SQL} = ${lit(dbQuery.dbSystem)}`,
 			`${DB_NAMESPACE_ATTR_SQL} = ${lit(dbQuery.dbNamespace)}`,
-			`${DB_QUERY_KEY_SQL} = ${lit(dbQuery.queryKey)}`,
+			`${DB_QUERY_KEY_LAZY_SQL} = ${lit(dbQuery.queryKey)}`,
 		])}
 ORDER BY Duration DESC, traceId ASC, spanId ASC
 LIMIT ${clampLimit(opts.limit, 10, 50)}`,
@@ -632,9 +690,9 @@ export const serviceExternalEdgeRowSchema = Schema.Struct({
 	errorCount: CHNumber,
 	errorRate: CHNumber,
 	avgDurationMs: CHNumberOrZero,
-	maxDurationMs: CHNumber,
-	p50DurationMs: CHNumber,
-	p95DurationMs: CHNumber,
+	maxDurationMs: CHNumberOrZero,
+	p50DurationMs: CHNumberOrZero,
+	p95DurationMs: CHNumberOrZero,
 })
 export type ServiceExternalEdgeRow = typeof serviceExternalEdgeRowSchema.Type
 
@@ -669,8 +727,8 @@ FROM (
     if(sum(CallCount) > 0, sum(ErrorCount) / sum(CallCount), 0) AS errorRate,
     sum(DurationSumMs) / nullIf(sum(CallCount), 0) AS avgDurationMs,
     max(MaxDurationMs) AS maxDurationMs,
-    if(sum(CallCount) > 0, arrayElement(quantilesTDigestWeightedMerge(0.5, 0.95)(DurationQuantiles), 1) / 1000000, 0) AS p50DurationMs,
-    if(sum(CallCount) > 0, arrayElement(quantilesTDigestWeightedMerge(0.5, 0.95)(DurationQuantiles), 2) / 1000000, 0) AS p95DurationMs
+    ifNotFinite(if(sum(CallCount) > 0, arrayElement(quantilesTDigestWeightedMerge(0.5, 0.95)(DurationQuantiles), 1) / 1000000, 0), 0) AS p50DurationMs,
+    ifNotFinite(if(sum(CallCount) > 0, arrayElement(quantilesTDigestWeightedMerge(0.5, 0.95)(DurationQuantiles), 2) / 1000000, 0), 0) AS p95DurationMs
   FROM service_external_edges_hourly
   WHERE ${and([
 		`OrgId = ${ORG}`,
@@ -678,7 +736,7 @@ FROM (
 		wholeHours(scope),
 		"TargetName != ''",
 		envCondition("DeploymentEnv", env),
-	])}
+  ])}
   GROUP BY targetType, targetSystem, targetName
 ) AS edges
 LEFT JOIN (
@@ -690,10 +748,10 @@ LEFT JOIN (
 		wholeHours(scope),
 		"ParentServerAddress != ''",
 		envCondition("DeploymentEnv", env),
-	])}
+  ])}
   GROUP BY address
 ) AS resolved ON resolved.address = edges.targetName
-ORDER BY callCount DESC, targetName ASC
+ORDER BY estimatedCallCount DESC, targetName ASC
 LIMIT ${clampLimit(opts.limit, 200, 1000)}`,
 	}
 }
@@ -702,33 +760,55 @@ LIMIT ${clampLimit(opts.limit, 200, 1000)}`,
 // For the upgrade test
 // ---------------------------------------------------------------------------
 
+/** One statement of the sample set, with the schema its rows decode with. */
+export interface ServiceTabsSampleQuery {
+	readonly name: string
+	readonly sql: string
+	readonly rowSchema: Schema.Codec<unknown, any>
+}
+
+export interface ServiceTabsSample extends Partial<ServiceTabsScope> {
+	/** The endpoint the detail statements read; default `GET /api/health`. */
+	readonly spanName?: string
+	/** The query shape the slow-span statement reads. */
+	readonly dbQuery?: DbQueryRef
+}
+
 /**
  * Every statement this module sends, for a sample scope. The harbr-apps-maple
- * upgrade test runs each against a new Maple version before it is deployed:
- * a dropped table or column, or a function the new engine lacks, fails here
- * rather than on the page.
+ * upgrade test runs each against a new Maple version before it is deployed and
+ * decodes the rows with `rowSchema`: a dropped table or column, a function the
+ * new engine lacks, or a column that changed type fails there rather than on
+ * the page. Pass `spanName` and `dbQuery` that exist in the seeded data to get
+ * rows rather than an empty answer.
  */
 export function harbrServiceTabsSampleQueries(
-	sample: Partial<ServiceTabsScope> = {},
-): ReadonlyArray<{ readonly name: string; readonly sql: string }> {
+	sample: ServiceTabsSample = {},
+): ReadonlyArray<ServiceTabsSampleQuery> {
+	const { spanName = "GET /api/health", dbQuery: sampleDbQuery, ...overrides } = sample
 	const scope: ServiceTabsScope = {
 		serviceName: "reef-api",
 		environment: "production",
 		startTime: "2026-12-01 10:17:23",
 		endTime: "2026-12-07 15:42:10",
 		excludeNamePatterns: ["%/health%", "%/ready%", "%/live%", "%/ping%", "%/api/telemetry%"],
-		...sample,
+		...overrides,
 	}
-	const dbQuery: DbQueryRef = { dbSystem: "postgresql", dbNamespace: "reef", queryKey: "0" }
-	return [
+	const dbQuery: DbQueryRef = sampleDbQuery ?? {
+		dbSystem: "postgresql",
+		dbNamespace: "reef",
+		queryKey: "0",
+	}
+	const queries: ReadonlyArray<ServiceTabsQuery<any>> = [
 		serviceEndpointsQuery(scope),
 		serviceApiTotalsQuery(scope),
 		serviceEndpointStatusClassesQuery(scope),
-		serviceEndpointBreakdownQuery(scope, "GET /api/health"),
-		serviceEndpointDistributionQuery(scope, "GET /api/health"),
-		serviceEndpointSlowestQuery(scope, "GET /api/health"),
+		serviceEndpointBreakdownQuery(scope, spanName),
+		serviceEndpointDistributionQuery(scope, spanName),
+		serviceEndpointSlowestQuery(scope, spanName),
 		serviceDbQueriesQuery(scope),
 		serviceDbQuerySpansQuery(scope, dbQuery),
 		serviceExternalEdgesQuery(scope),
-	].map(({ name, sql }) => ({ name, sql }))
+	]
+	return queries.map(({ name, sql, rowSchema }) => ({ name, sql, rowSchema }))
 }
