@@ -15,16 +15,17 @@ const LOCAL_BINARY_URL = process.env.MAPLE_LOCAL_URL ?? "http://127.0.0.1:4318"
 //
 // Harbr: a remote Maple that requires a bearer (a sidecar query key, say) gets
 // `MAPLE_LOCAL_ACCESS_TOKEN` from the dev server's environment, as the `maple`
-// CLI reads it. The browser never sees it; unset, nothing is added.
-const ACCESS_TOKEN = process.env.MAPLE_LOCAL_ACCESS_TOKEN
+// CLI reads it, on the `/local` routes only (the query and status endpoints).
+// The browser never sees it; unset or blank, nothing is added.
+const ACCESS_TOKEN = process.env.MAPLE_LOCAL_ACCESS_TOKEN?.trim() || undefined
 type ProxyRequest = { removeHeader: (name: string) => void; setHeader: (name: string, value: string) => void }
-const proxyTo = (target: string) => ({
+const proxyTo = (target: string, bearer?: string) => ({
 	target,
 	changeOrigin: true,
 	configure: (proxy: { on: (event: "proxyReq", handler: (req: ProxyRequest) => void) => void }) => {
 		proxy.on("proxyReq", (req) => {
 			req.removeHeader("origin")
-			if (ACCESS_TOKEN) req.setHeader("authorization", `Bearer ${ACCESS_TOKEN}`)
+			if (bearer) req.setHeader("authorization", `Bearer ${bearer}`)
 		})
 	},
 })
@@ -47,7 +48,7 @@ export default defineConfig({
 	},
 	server: {
 		proxy: {
-			"/local": proxyTo(LOCAL_BINARY_URL),
+			"/local": proxyTo(LOCAL_BINARY_URL, ACCESS_TOKEN),
 			// Keep the connection hint same-origin in dev: exporters can post to
 			// Vite's displayed origin and reach the binary just like /local/query.
 			"/v1": proxyTo(LOCAL_BINARY_URL),
